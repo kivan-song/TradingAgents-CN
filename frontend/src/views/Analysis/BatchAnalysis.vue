@@ -300,6 +300,11 @@ import { useAuthStore } from '@/stores/auth'
 import ModelConfig from '@/components/ModelConfig.vue'
 import { getMarketByStockCode } from '@/utils/market'
 import { validateStockCode } from '@/utils/stockValidator'
+import {
+  buildFavoriteBatchTitle,
+  parseFavoriteBatchSelection,
+  removeFavoriteBatchCode,
+} from '@/utils/favoriteBatch'
 
 // 路由实例（必须在顶层调用）
 const router = useRouter()
@@ -431,20 +436,21 @@ onMounted(async () => {
     })
   }
 
-  // 读取路由查询参数以便从筛选页预填充（路由参数优先级最高）
-  const q = route.query as any
-  if (q?.stocks) {
-    const parts = String(q.stocks).split(',').map((s) => s.trim()).filter(Boolean)
-    stockCodes.value = parts
-    stockInput.value = parts.join('\n')
-    // 触发解析以更新 symbols
+  // 读取路由查询参数以便从筛选页或自选股页预填充（路由参数优先级最高）
+  const selectedStocks = parseFavoriteBatchSelection(route.query.stocks)
+  if (selectedStocks.length > 0) {
+    stockInput.value = selectedStocks.join('\n')
     parseStockCodes()
+    if (route.query.source === 'favorites' && !batchForm.title) {
+      batchForm.title = buildFavoriteBatchTitle()
+    }
   }
 })
 
 const removeStock = (index: number) => {
   const removedCode = stockCodes.value[index]
-  stockCodes.value.splice(index, 1)
+  stockCodes.value = removeFavoriteBatchCode(stockCodes.value, index)
+  symbols.value = removeFavoriteBatchCode(symbols.value, index)
   
   // 更新输入框
   stockInput.value = stockCodes.value.join('\n')

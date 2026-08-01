@@ -88,6 +88,16 @@
               <el-icon><Download /></el-icon>
               批量同步数据
             </el-button>
+            <el-button
+              type="primary"
+              :disabled="selectedStocks.length === 0 || selectedStocks.length > 10"
+              @click="startFavoriteBatchAnalysis"
+            >
+              批量分析 ({{ selectedStocks.length }}只)
+            </el-button>
+            <el-text v-if="selectedStocks.length > 10" type="warning" size="small">
+              单次批量分析最多支持10只股票
+            </el-text>
             <el-button @click="openTagManager">
               标签管理
             </el-button>
@@ -503,6 +513,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
+import {
+  getFavoriteBatchSelectionError,
+  serializeFavoriteBatchSelection,
+} from '@/utils/favoriteBatch'
 import {
   Star,
   Search,
@@ -1021,6 +1035,22 @@ const viewStockDetail = (row: any) => {
 // 处理表格选择变化
 const handleSelectionChange = (selection: FavoriteItem[]) => {
   selectedStocks.value = selection
+}
+
+const startFavoriteBatchAnalysis = () => {
+  const error = getFavoriteBatchSelectionError(selectedStocks.value)
+  if (error) {
+    ElMessage.warning(error)
+    return
+  }
+
+  router.push({
+    name: 'BatchAnalysis',
+    query: {
+      stocks: serializeFavoriteBatchSelection(selectedStocks.value),
+      source: 'favorites'
+    }
+  })
 }
 
 // 显示单个股票同步对话框
