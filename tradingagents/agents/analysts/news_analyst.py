@@ -297,8 +297,21 @@ def create_news_analyst(llm, toolkit):
         
         # 工具节点已将新闻结果写入消息历史时，直接基于真实数据生成最终报告。
         # 这里不能再次绑定工具，否则模型可能重复请求工具而无法结束工作流。
-        has_tool_result = any(isinstance(message, ToolMessage) for message in state["messages"])
-        if has_tool_result and not GoogleToolCallHandler.is_google_model(llm):
+        messages = state["messages"]
+        last_message = messages[-1] if messages else None
+        news_tool_result = False
+        if isinstance(last_message, ToolMessage):
+            for message in reversed(messages[:-1]):
+                if not isinstance(message, AIMessage) or not message.tool_calls:
+                    continue
+                news_tool_result = any(
+                    tool_call.get("name") == "get_stock_news_unified"
+                    and tool_call.get("id") == last_message.tool_call_id
+                    for tool_call in message.tool_calls
+                )
+                break
+
+        if news_tool_result and not GoogleToolCallHandler.is_google_model(llm):
             logger.info(f"[新闻分析师] 检测到新闻工具结果，基于工具数据生成最终报告")
             report_prompt = ChatPromptTemplate.from_messages(
                 [

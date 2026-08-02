@@ -76,8 +76,29 @@ def test_news_tool_result_generates_final_report_without_another_tool_call():
     llm = ScriptedLLM(tool_request, final_result)
 
     output = news_analyst.create_news_analyst(llm, object())(
-        _state([ToolMessage(content="真实新闻数据", tool_call_id="news-call")])
+        _state([tool_request, ToolMessage(content="真实新闻数据", tool_call_id="second-news-call")])
     )
 
     assert output["news_report"] == "基于真实新闻数据的分析报告"
     assert output["messages"][0].tool_calls == []
+
+
+@patch.object(news_analyst, "create_unified_news_tool", lambda toolkit: DummyNewsTool())
+def test_unrelated_tool_result_does_not_bypass_news_tool_call():
+    """Only a result for get_stock_news_unified may trigger final reporting."""
+    tool_request = AIMessage(
+        content="我将首先调用统一新闻获取工具。",
+        tool_calls=[{
+            "name": "get_stock_news_unified",
+            "args": {"stock_code": "AAPL", "max_news": 10},
+            "id": "news-call",
+        }],
+    )
+    llm = ScriptedLLM(tool_request, AIMessage(content="不应使用无关工具结果生成报告"))
+
+    output = news_analyst.create_news_analyst(llm, object())(
+        _state([ToolMessage(content="无关工具结果", tool_call_id="other-call")])
+    )
+
+    assert output["messages"] == [tool_request]
+    assert "news_report" not in output
