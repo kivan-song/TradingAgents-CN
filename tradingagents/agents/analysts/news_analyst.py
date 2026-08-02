@@ -393,15 +393,15 @@ def create_news_analyst(llm, toolkit):
 
                         # 基于真实新闻数据重新生成分析
                         forced_prompt = f"""
-您是一位专业的财经新闻分析师。请基于以下最新获取的新闻数据，对股票 {ticker}（{company_name}）进行详细的新闻分析：
+你是一位专业的财经新闻分析师。新闻数据已经获取完毕；现在只需撰写分析报告。
+严禁调用、请求或描述任何工具；严禁输出 tool_calls、DSML、XML 或函数调用标记。
+
+请基于以下真实新闻数据，对股票 {ticker}（{company_name}）撰写详细的中文分析报告：
 
 === 最新新闻数据 ===
 {forced_news}
 
-=== 分析要求 ===
-{system_message}
-
-请基于上述真实新闻数据撰写详细的中文分析报告。
+报告必须包含：新闻事件总结、对股价的短中期影响、市场情绪评估和投资建议。
 """
 
                         logger.info(f"[新闻分析师] 🔄 基于强制获取的新闻数据重新生成完整分析...")
@@ -409,13 +409,18 @@ def create_news_analyst(llm, toolkit):
 
                         forced_result = llm.invoke([{"role": "user", "content": forced_prompt}])
 
-                        if hasattr(forced_result, 'content') and forced_result.content:
+                        is_unstructured_tool_output = (
+                            hasattr(forced_result, 'content')
+                            and isinstance(forced_result.content, str)
+                            and '<｜｜DSML｜｜tool_calls>' in forced_result.content
+                        )
+                        if hasattr(forced_result, 'content') and forced_result.content and not is_unstructured_tool_output:
                             report = forced_result.content
                             logger.info(f"[新闻分析师] ✅ 强制补救成功，生成基于真实数据的报告，长度: {len(report)} 字符")
                             logger.info(f"[新闻分析师] 📄 报告预览 (前300字符): {report[:300]}")
                         else:
-                            logger.warning(f"[新闻分析师] ⚠️ 强制补救LLM返回为空，使用原始结果")
-                            report = result.content if hasattr(result, 'content') else ""
+                            logger.warning(f"[新闻分析师] ⚠️ 强制补救LLM未生成有效报告，拒绝输出工具调用标记")
+                            report = "新闻数据已获取，但模型未生成有效的新闻分析报告。请稍后重试。"
                     else:
                         logger.warning(f"[新闻分析师] ⚠️ 统一新闻工具获取失败或内容过短（{len(forced_news) if forced_news else 0}字符），使用原始结果")
                         if forced_news:

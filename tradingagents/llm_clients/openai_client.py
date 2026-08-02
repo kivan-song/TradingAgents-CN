@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Any, Optional
 
 from langchain_openai import ChatOpenAI
@@ -7,11 +8,55 @@ from .base_client import BaseLLMClient, normalize_content
 from .validators import validate_model
 
 
+def parse_dsml_tool_calls(content: Any) -> list[dict]:
+    """Translate DeepSeek-style DSML tool markup into LangChain tool calls."""
+    if not isinstance(content, str) or "<｜｜DSML｜｜tool_calls>" not in content:
+        return []
+
+    calls = []
+    invocations = re.findall(
+        r'<｜｜DSML｜｜invoke name="([^"]+)">(.*?)</｜｜DSML｜｜invoke>',
+        content,
+        flags=re.DOTALL,
+    )
+    for index, (name, body) in enumerate(invocations, start=1):
+        if name != "get_stock_news_unified":
+            continue
+
+        parameters = dict(re.findall(
+            r'<｜｜DSML｜｜parameter name="([^"]+)"[^>]*>(.*?)</｜｜DSML｜｜parameter>',
+            body,
+            flags=re.DOTALL,
+        ))
+        stock_code = parameters.get("stock_code") or parameters.get("ticker")
+        if not stock_code:
+            continue
+
+        args = {"stock_code": stock_code.strip()}
+        if parameters.get("max_news"):
+            try:
+                args["max_news"] = int(parameters["max_news"].strip())
+            except ValueError:
+                pass
+
+        calls.append({
+            "name": name,
+            "args": args,
+            "id": f"dsml-{name}-{index}",
+        })
+    return calls
+
+
 class NormalizedChatOpenAI(ChatOpenAI):
     """ChatOpenAI wrapper that normalizes typed content blocks to text."""
 
     def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
+        response = normalize_content(super().invoke(input, config, **kwargs))
+        dsml_tool_calls = parse_dsml_tool_calls(getattr(response, "content", None))
+        if dsml_tool_calls:
+            response.tool_calls = dsml_tool_calls
+            response.content = ""
+        return response
 
 
 _PASSTHROUGH_KWARGS = (
