@@ -3,6 +3,7 @@ import re
 from typing import Any, Optional
 
 from langchain_openai import ChatOpenAI
+from langchain_core.runnables import Runnable
 
 from .base_client import BaseLLMClient, normalize_content
 from .validators import validate_model
@@ -47,16 +48,37 @@ def parse_dsml_tool_calls(content: Any) -> list[dict]:
     return calls
 
 
+def normalize_dsml_tool_response(response: Any) -> Any:
+    """Convert DSML only for responses made through a tool-bound runnable."""
+    dsml_tool_calls = parse_dsml_tool_calls(getattr(response, "content", None))
+    if dsml_tool_calls:
+        response.tool_calls = dsml_tool_calls
+        response.content = ""
+    return response
+
+
+class DSMLToolCallRunnable(Runnable):
+    """Apply DSML conversion to a provider response from ``bind_tools`` only."""
+
+    def __init__(self, bound_runnable):
+        self.bound_runnable = bound_runnable
+
+    def invoke(self, input, config=None, **kwargs):
+        return normalize_dsml_tool_response(
+            self.bound_runnable.invoke(input, config=config, **kwargs)
+        )
+
+
 class NormalizedChatOpenAI(ChatOpenAI):
     """ChatOpenAI wrapper that normalizes typed content blocks to text."""
 
     def invoke(self, input, config=None, **kwargs):
-        response = normalize_content(super().invoke(input, config, **kwargs))
-        dsml_tool_calls = parse_dsml_tool_calls(getattr(response, "content", None))
-        if dsml_tool_calls:
-            response.tool_calls = dsml_tool_calls
-            response.content = ""
-        return response
+        return normalize_content(super().invoke(input, config, **kwargs))
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        return DSMLToolCallRunnable(
+            super().bind_tools(tools, tool_choice=tool_choice, **kwargs)
+        )
 
 
 _PASSTHROUGH_KWARGS = (

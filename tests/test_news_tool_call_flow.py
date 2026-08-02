@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import Runnable
 
 from tradingagents.agents.analysts import news_analyst
-from tradingagents.llm_clients.openai_client import parse_dsml_tool_calls
+from tradingagents.llm_clients.openai_client import normalize_dsml_tool_response, parse_dsml_tool_calls
 
 
 class BoundLLM(Runnable):
@@ -23,11 +23,13 @@ class ScriptedLLM(Runnable):
     def __init__(self, bound_response, direct_response):
         self.bound_response = bound_response
         self.direct_response = direct_response
+        self.direct_inputs = []
 
     def bind_tools(self, tools):
         return BoundLLM(self.bound_response)
 
     def invoke(self, input, config=None, **kwargs):
+        self.direct_inputs.append(input)
         return self.direct_response
 
 
@@ -85,6 +87,28 @@ def test_news_tool_result_generates_final_report_without_another_tool_call():
 
     assert output["news_report"] == "基于真实新闻数据的分析报告"
     assert output["messages"][0].tool_calls == []
+    assert "second-news-call" not in str(llm.direct_inputs[0])
+
+
+@patch.object(news_analyst, "create_unified_news_tool", lambda toolkit: DummyNewsTool())
+def test_empty_final_news_response_is_not_saved_as_an_empty_report():
+    """A malformed final response must leave a visible diagnostic instead of an empty file."""
+    tool_request = AIMessage(
+        content="调用新闻工具",
+        tool_calls=[{
+            "name": "get_stock_news_unified",
+            "args": {"stock_code": "AAPL", "max_news": 10},
+            "id": "empty-news-call",
+        }],
+    )
+    llm = ScriptedLLM(tool_request, AIMessage(content=""))
+
+    output = news_analyst.create_news_analyst(llm, object())(
+        _state([tool_request, ToolMessage(content="真实新闻数据", tool_call_id="empty-news-call")])
+    )
+
+    assert output["news_report"].strip()
+    assert "未生成有效" in output["news_report"]
 
 
 @patch.object(news_analyst, "create_unified_news_tool", lambda toolkit: DummyNewsTool())
@@ -125,6 +149,20 @@ def test_dsml_tool_call_is_normalized_to_news_tool_schema():
         "args": {"stock_code": "603228", "max_news": 100},
         "id": "dsml-get_stock_news_unified-1",
     }]
+
+
+def test_only_tool_bound_responses_are_normalized_as_dsml_calls():
+    """An analysis response must retain DSML text so the caller can reject it as invalid."""
+    response = AIMessage(content="""<｜｜DSML｜｜tool_calls>
+<｜｜DSML｜｜invoke name="get_stock_news_unified">
+<｜｜DSML｜｜parameter name="ticker">603228</｜｜DSML｜｜parameter>
+</｜｜DSML｜｜invoke>
+</｜｜DSML｜｜tool_calls>""")
+
+    normalized = normalize_dsml_tool_response(response)
+
+    assert normalized.content == ""
+    assert normalized.tool_calls[0]["name"] == "get_stock_news_unified"
 
 
 @patch.object(news_analyst, "create_unified_news_tool", lambda toolkit: DummyNewsTool())

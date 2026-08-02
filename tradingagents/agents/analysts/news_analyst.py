@@ -321,11 +321,20 @@ def create_news_analyst(llm, toolkit):
                         "请直接基于这些数据生成详细的中文新闻分析报告，不要调用任何工具。"
                         "报告须涵盖新闻事件总结、对股票的影响、市场情绪和投资建议。",
                     ),
-                    MessagesPlaceholder(variable_name="messages"),
+                    ("user", "以下是已获取的新闻数据：\n{news_data}"),
                 ]
             )
-            report_result = (report_prompt | llm).invoke({"messages": state["messages"]})
+            report_result = (report_prompt | llm).invoke({"news_data": last_message.content})
             report = report_result.content if hasattr(report_result, "content") else str(report_result)
+            is_invalid_report = (
+                not isinstance(report, str)
+                or not report.strip()
+                or "<｜｜DSML｜｜tool_calls>" in report
+                or bool(getattr(report_result, "tool_calls", None))
+            )
+            if is_invalid_report:
+                logger.warning("[新闻分析师] 最终报告为空或包含工具调用，改为返回可见的失败说明")
+                report = "新闻数据已获取，但模型未生成有效的新闻分析报告。请稍后重试。"
             clean_message = AIMessage(content=report)
             return {
                 "messages": [clean_message],
