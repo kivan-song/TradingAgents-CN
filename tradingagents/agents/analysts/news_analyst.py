@@ -1,4 +1,5 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.messages import AIMessage, ToolMessage
 import time
 import json
 from datetime import datetime
@@ -270,7 +271,6 @@ def create_news_analyst(llm, toolkit):
                         logger.info(f"[新闻分析师] 📄 报告预览 (前300字符): {report[:300]}")
 
                         # 跳转到最终处理
-                        from langchain_core.messages import AIMessage
                         clean_message = AIMessage(content=report)
 
                         end_time = datetime.now()
@@ -295,6 +295,31 @@ def create_news_analyst(llm, toolkit):
                 import traceback
                 logger.error(f"[新闻分析师] 📋 异常堆栈: {traceback.format_exc()}")
         
+        # 工具节点已将新闻结果写入消息历史时，直接基于真实数据生成最终报告。
+        # 这里不能再次绑定工具，否则模型可能重复请求工具而无法结束工作流。
+        has_tool_result = any(isinstance(message, ToolMessage) for message in state["messages"])
+        if has_tool_result and not GoogleToolCallHandler.is_google_model(llm):
+            logger.info(f"[新闻分析师] 检测到新闻工具结果，基于工具数据生成最终报告")
+            report_prompt = ChatPromptTemplate.from_messages(
+                [
+                    (
+                        "system",
+                        "你是一位专业的财经新闻分析师。消息历史中已经包含真实新闻数据。"
+                        "请直接基于这些数据生成详细的中文新闻分析报告，不要调用任何工具。"
+                        "报告须涵盖新闻事件总结、对股票的影响、市场情绪和投资建议。",
+                    ),
+                    MessagesPlaceholder(variable_name="messages"),
+                ]
+            )
+            report_result = (report_prompt | llm).invoke({"messages": state["messages"]})
+            report = report_result.content if hasattr(report_result, "content") else str(report_result)
+            clean_message = AIMessage(content=report)
+            return {
+                "messages": [clean_message],
+                "news_report": report,
+                "news_tool_call_count": tool_call_count + 1,
+            }
+
         # 使用统一的Google工具调用处理器
         llm_start_time = datetime.now()
         chain = prompt | llm.bind_tools(tools)
@@ -390,15 +415,16 @@ def create_news_analyst(llm, toolkit):
                     logger.error(f"[新闻分析师] 📋 异常堆栈: {traceback.format_exc()}")
                     report = result.content if hasattr(result, 'content') else ""
             else:
-                # 有工具调用，直接使用结果
-                report = result.content
+                # 首次工具调用必须保留原始 AIMessage，让图路由到 tools_news 执行工具。
+                # 不要把调用前的说明文本写入 news_report。
+                logger.info(f"[新闻分析师] 保留工具调用消息，等待 tools_news 返回新闻数据")
+                return {"messages": [result]}
         
         total_time_taken = (datetime.now() - start_time).total_seconds()
         logger.info(f"[新闻分析师] 新闻分析完成，总耗时: {total_time_taken:.2f}秒")
 
         # 🔧 修复死循环问题：返回清洁的AIMessage，不包含tool_calls
         # 这确保工作流图能正确判断分析已完成，避免重复调用
-        from langchain_core.messages import AIMessage
         clean_message = AIMessage(content=report)
 
         logger.info(f"[新闻分析师] ✅ 返回清洁消息，报告长度: {len(report)} 字符")
