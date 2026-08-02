@@ -1,0 +1,4 @@
+interface:
+  display_name: "特性分支开发与部署"
+  short_description: "创建时间排序的特性分支，完成开发、测试与开发环境部署验证"
+  default_prompt: "Use $feature-branch-deploy to create a time-ordered feature branch, implement a change, and deploy it to development."
