@@ -35,6 +35,65 @@ class BacktestService:
             raise ValueError("execution_price must be positive")
         return int(target_value // execution_price // 100) * 100
 
+    @staticmethod
+    def transaction_cost(side: str, notional: float, rules: dict[str, float]) -> float:
+        if side not in {"buy", "sell"}:
+            raise ValueError("side must be buy or sell")
+        if notional < 0:
+            raise ValueError("notional must not be negative")
+        commission = max(
+            notional * rules.get("rate", 0.0), rules.get("min", 0.0)
+        )
+        if side == "sell":
+            commission += notional * rules.get("stamp_duty_rate", 0.0)
+        return round(commission, 2)
+
+    def execute_orders(
+        self,
+        cash: float,
+        positions: dict[str, int],
+        orders: Iterable[dict],
+        cost_rules: dict[str, float],
+    ) -> dict:
+        """Apply a rebalance batch with sell-first execution and explicit rejections."""
+        updated_cash = cash
+        updated_positions = dict(positions)
+        fills: list[dict] = []
+        rejections: list[dict] = []
+        ordered_orders = sorted(orders, key=lambda order: order["side"] != "sell")
+
+        for order in ordered_orders:
+            side = order["side"]
+            code = order["code"]
+            quantity = order["quantity"]
+            price = order["price"]
+            notional = quantity * price
+            cost = self.transaction_cost(side, notional, cost_rules)
+            if side == "sell":
+                if updated_positions.get(code, 0) < quantity:
+                    rejections.append({"code": code, "reason": "insufficient_position"})
+                    continue
+                updated_positions[code] -= quantity
+                if updated_positions[code] == 0:
+                    del updated_positions[code]
+                updated_cash = round(updated_cash + notional - cost, 2)
+            elif side == "buy":
+                if updated_cash < notional + cost:
+                    rejections.append({"code": code, "reason": "insufficient_cash"})
+                    continue
+                updated_cash = round(updated_cash - notional - cost, 2)
+                updated_positions[code] = updated_positions.get(code, 0) + quantity
+            else:
+                raise ValueError("side must be buy or sell")
+            fills.append({**order, "cost": cost})
+
+        return {
+            "cash": updated_cash,
+            "positions": updated_positions,
+            "fills": fills,
+            "rejections": rejections,
+        }
+
     def build_rebalance_orders(
         self,
         current_positions: dict[str, int],

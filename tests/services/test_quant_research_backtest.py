@@ -40,3 +40,27 @@ def test_rebalance_schedule_uses_first_trading_day_of_week_or_month():
     assert BacktestService.should_rebalance(
         date(2024, 1, 8), trading_days, RebalanceFrequency.WEEKLY
     )
+
+
+def test_transaction_cost_uses_minimum_commission_and_sell_stamp_duty():
+    rules = {"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005}
+
+    assert BacktestService.transaction_cost("buy", 10_000, rules) == 5.0
+    assert BacktestService.transaction_cost("sell", 10_000, rules) == 10.0
+
+
+def test_order_execution_sells_first_and_rejects_buy_without_cash_after_costs():
+    result = BacktestService().execute_orders(
+        cash=0.0,
+        positions={"600000": 1_000},
+        orders=[
+            {"side": "sell", "code": "600000", "quantity": 1_000, "price": 9.8},
+            {"side": "buy", "code": "000001", "quantity": 1_000, "price": 10.2},
+        ],
+        cost_rules={"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005},
+    )
+
+    assert result["positions"] == {}
+    assert result["cash"] == 9_790.1
+    assert result["fills"] == [{"side": "sell", "code": "600000", "quantity": 1_000, "price": 9.8, "cost": 9.9}]
+    assert result["rejections"] == [{"code": "000001", "reason": "insufficient_cash"}]
