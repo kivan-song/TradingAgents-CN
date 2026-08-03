@@ -4,7 +4,11 @@ from typing import Any, Iterable
 
 class FactorService:
     def score(self, securities: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-        scored = [dict(security) for security in securities]
+        scored = [
+            dict(security)
+            for security in securities
+            if security.get("pe", 0) > 0 and security.get("pb", 0) > 0
+        ]
         if not scored:
             return []
 
