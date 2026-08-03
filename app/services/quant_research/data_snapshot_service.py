@@ -61,6 +61,79 @@ class DataSnapshotService:
 
         return included, exclusions
 
+    def assemble_snapshot(
+        self,
+        basics: Iterable[dict[str, Any]],
+        quote_history: Iterable[dict[str, Any]],
+        financial_records: Iterable[dict[str, Any]],
+        signal_date: date,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Create point-in-time factor inputs from normalized source records."""
+        basics_by_code = {
+            self._normalize_code(basic.get("code") or basic.get("symbol")): basic
+            for basic in basics
+            if basic.get("code") or basic.get("symbol")
+        }
+        quotes_by_code: dict[str, dict[str, dict[str, Any]]] = {}
+        for quote in quote_history:
+            code = self._normalize_code(quote.get("code") or quote.get("symbol"))
+            trade_date = str(quote.get("trade_date", ""))
+            if code and trade_date and trade_date <= signal_date.isoformat():
+                quotes_by_code.setdefault(code, {})[trade_date] = quote
+
+        financials_by_code: dict[str, list[dict[str, Any]]] = {}
+        for record in financial_records:
+            code = self._normalize_code(record.get("code") or record.get("symbol"))
+            if code:
+                financials_by_code.setdefault(code, []).append(record)
+
+        included: list[dict[str, Any]] = []
+        exclusions: dict[str, int] = {}
+        for code, basic in basics_by_code.items():
+            history = [quotes_by_code.get(code, {})[day] for day in sorted(quotes_by_code.get(code, {}))]
+            financial = self.select_financial_record(
+                financials_by_code.get(code, []), signal_date
+            )
+            if len(history) < 61 or financial is None:
+                self._add_exclusion(exclusions, "missing_required_data")
+                continue
+
+            latest_quote = history[-1]
+            close = self._as_positive_float(latest_quote.get("close"))
+            pe = self._as_positive_float(latest_quote.get("pe"))
+            pb = self._as_positive_float(latest_quote.get("pb"))
+            roe = self._as_float(financial.get("roe"))
+            net_income = self._as_positive_float(financial.get("net_income"))
+            operating_cashflow = self._as_float(
+                financial.get("n_cashflow_act", financial.get("operating_cashflow"))
+            )
+            close_20_days_ago = self._as_positive_float(history[-21].get("close"))
+            close_60_days_ago = self._as_positive_float(history[-61].get("close"))
+            if None in (
+                close, pe, pb, roe, net_income, operating_cashflow,
+                close_20_days_ago, close_60_days_ago,
+            ):
+                self._add_exclusion(exclusions, "missing_required_data")
+                continue
+
+            included.append(
+                {
+                    "code": code,
+                    "name": basic.get("name", ""),
+                    "list_date": str(basic.get("list_date", "")),
+                    "suspended": bool(latest_quote.get("suspended", False)),
+                    "close": close,
+                    "pe": pe,
+                    "pb": pb,
+                    "roe": roe,
+                    "operating_cashflow_to_net_income": operating_cashflow / net_income,
+                    "return_20d": (close / close_20_days_ago - 1) * 100,
+                    "return_60d": (close / close_60_days_ago - 1) * 100,
+                }
+            )
+
+        return included, exclusions
+
     @staticmethod
     def select_financial_record(
         records: Iterable[dict[str, Any]], signal_date: date
@@ -73,3 +146,23 @@ class DataSnapshotService:
         if not eligible_records:
             return None
         return max(eligible_records, key=lambda record: record["ann_date"])
+
+    @staticmethod
+    def _normalize_code(value: Any) -> str:
+        return str(value or "").split(".")[0].zfill(6)
+
+    @staticmethod
+    def _as_float(value: Any) -> float | None:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _as_positive_float(cls, value: Any) -> float | None:
+        number = cls._as_float(value)
+        return number if number is not None and number > 0 else None
+
+    @staticmethod
+    def _add_exclusion(exclusions: dict[str, int], reason: str) -> None:
+        exclusions[reason] = exclusions.get(reason, 0) + 1
