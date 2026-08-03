@@ -14,3 +14,7 @@ class BacktestRequest(BaseModel):
     end_date: date
     frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
     top_n: int = Field(default=30, ge=1, le=100)
+
+
+class SnapshotPreviewRequest(BaseModel):
+    signal_date: date

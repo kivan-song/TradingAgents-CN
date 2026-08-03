@@ -1,3 +1,10 @@
+from datetime import date
+
+from app.services.quant_research.data_snapshot_service import DataSnapshotService
+from app.services.quant_research.factor_service import FactorService
+from app.services.quant_research.universe_service import UniverseService
+
+
 class ResearchService:
     @staticmethod
     def get_default_strategy() -> dict:
@@ -12,4 +19,22 @@ class ResearchService:
                 "value": ["pe", "pb"],
                 "momentum": ["return_20d", "return_60d"],
             },
+        }
+
+    async def preview_candidates(self, signal_date: date) -> dict:
+        securities, snapshot_exclusions = await DataSnapshotService().load_snapshot(
+            signal_date
+        )
+        universe, universe_exclusions = UniverseService.build(securities, signal_date)
+        candidates = FactorService().score(universe)[: self.get_default_strategy()["top_n"]]
+        return {
+            "signal_date": signal_date.isoformat(),
+            "statistics": {
+                "snapshot_eligible": len(securities),
+                "universe_eligible": len(universe),
+                "ranked_candidates": len(candidates),
+                "snapshot_exclusions": snapshot_exclusions,
+                "universe_exclusions": universe_exclusions,
+            },
+            "candidates": candidates,
         }

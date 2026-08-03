@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Iterable
 
 
@@ -33,6 +33,43 @@ class DataSnapshotService:
             ),
             "ready": bool(daily_quotes_count and financial_records_count),
         }
+
+    async def load_snapshot(
+        self, signal_date: date
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Load a point-in-time snapshot from the application's market-data store."""
+        database = self.database
+        if database is None:
+            from app.core.database import get_mongo_db
+
+            database = get_mongo_db()
+
+        basics = await database["stock_basic_info"].find(
+            {}, {"code": 1, "symbol": 1, "name": 1, "list_date": 1, "_id": 0}
+        ).to_list(None)
+        lookback_start = (signal_date - timedelta(days=180)).isoformat()
+        quote_history = await database["stock_daily_quotes"].aggregate(
+            [
+                {
+                    "$match": {
+                        "period": "daily",
+                        "trade_date": {
+                            "$gte": lookback_start,
+                            "$lte": signal_date.isoformat(),
+                        },
+                    }
+                },
+                {"$project": {"_id": 0}},
+                {"$sort": {"symbol": 1, "trade_date": 1, "updated_at": 1}},
+            ]
+        ).to_list(None)
+        financial_records = await database["stock_financial_data"].find(
+            {}, {"_id": 0}
+        ).to_list(None)
+
+        return self.assemble_snapshot(
+            basics, quote_history, financial_records, signal_date
+        )
 
     def build_snapshot_securities(
         self, securities: Iterable[dict[str, Any]], signal_date: date
@@ -94,7 +131,7 @@ class DataSnapshotService:
             financial = self.select_financial_record(
                 financials_by_code.get(code, []), signal_date
             )
-            if len(history) < 61 or financial is None:
+            if len(history) < 61 or financial is None or not basic.get("list_date"):
                 self._add_exclusion(exclusions, "missing_required_data")
                 continue
 
@@ -141,15 +178,25 @@ class DataSnapshotService:
         eligible_records = [
             record
             for record in records
-            if date.fromisoformat(record["ann_date"]) <= signal_date
+            if DataSnapshotService._parse_date(record.get("ann_date")) <= signal_date
         ]
         if not eligible_records:
             return None
-        return max(eligible_records, key=lambda record: record["ann_date"])
+        return max(
+            eligible_records,
+            key=lambda record: DataSnapshotService._parse_date(record["ann_date"]),
+        )
 
     @staticmethod
     def _normalize_code(value: Any) -> str:
         return str(value or "").split(".")[0].zfill(6)
+
+    @staticmethod
+    def _parse_date(value: Any) -> date:
+        date_text = str(value)
+        if len(date_text) == 8 and date_text.isdigit():
+            return date(int(date_text[:4]), int(date_text[4:6]), int(date_text[6:]))
+        return date.fromisoformat(date_text[:10])
 
     @staticmethod
     def _as_float(value: Any) -> float | None:

@@ -1,6 +1,8 @@
 import asyncio
+from datetime import date
 
-from app.routers.quant_research import get_data_status, get_strategy
+from app.models.quant_research import SnapshotPreviewRequest
+from app.routers.quant_research import get_data_status, get_strategy, preview_candidates
 
 
 def test_strategy_endpoint_returns_default_strategy_for_authenticated_user():
@@ -22,3 +24,18 @@ def test_data_status_endpoint_returns_service_status(monkeypatch):
 
     assert response["success"] is True
     assert response["data"] == {"ready": True, "daily_quotes_count": 1_000}
+
+
+def test_preview_endpoint_returns_research_candidates(monkeypatch):
+    async def fake_preview(self, signal_date):
+        return {"signal_date": signal_date.isoformat(), "candidates": [{"code": "600000"}]}
+
+    monkeypatch.setattr(
+        "app.routers.quant_research.ResearchService.preview_candidates", fake_preview
+    )
+
+    response = asyncio.run(
+        preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 3, 1)), {"id": "user-1"})
+    )
+
+    assert response["data"]["candidates"] == [{"code": "600000"}]
