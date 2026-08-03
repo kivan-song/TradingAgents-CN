@@ -39,6 +39,7 @@
           >
             <template #extra>
               <div class="status-details">
+                <span>基础资料：{{ status?.stock_basic_count ?? '-' }} 条</span>
                 <span>日线：{{ status?.daily_quotes_count ?? '-' }} 条</span>
                 <span>财务：{{ status?.financial_records_count ?? '-' }} 条</span>
                 <span>最新行情：{{ status?.latest_daily_quote_date || '-' }}</span>
@@ -46,6 +47,18 @@
               </div>
             </template>
           </el-result>
+          <el-divider>研究所需数据</el-divider>
+          <div class="requirement-list">
+            <div v-for="requirement in status?.requirements || []" :key="requirement.id" class="requirement-row">
+              <span>{{ requirementLabel(requirement.id) }}</span>
+              <el-tag :type="requirement.ready ? 'success' : 'danger'">
+                {{ requirement.ready ? `已就绪（${requirement.count} 条）` : '待同步' }}
+              </el-tag>
+            </div>
+          </div>
+          <el-button v-if="!status?.ready" class="sync-button" type="primary" plain @click="goToSync">
+            前往同步数据
+          </el-button>
         </el-card>
       </el-col>
     </el-row>
@@ -95,6 +108,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus } from '@/api/quantResearch'
 
@@ -104,6 +118,15 @@ const preview = ref<CandidatePreview | null>(null)
 const signalDate = ref('')
 const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
+const router = useRouter()
+
+const requirementLabel = (id: string) => ({
+  stock_basics: '主板股票基础资料',
+  daily_quotes: '历史日线行情与估值',
+  financial_records: '带公告日的财务指标',
+}[id] || id)
+
+const goToSync = () => router.push('/settings/sync')
 
 const loadInitialData = async () => {
   loadingStrategy.value = true
@@ -142,6 +165,9 @@ onMounted(loadInitialData)
 .overview-row { margin-top: 0; }
 .overview-row :deep(.el-card) { height: 100%; }
 .status-details { display: grid; gap: 4px; color: var(--el-text-color-secondary); text-align: left; }
+.requirement-list { display: grid; gap: 8px; }
+.requirement-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sync-button { margin-top: 16px; }
 .preview-card { min-height: 360px; }
 .preview-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .preview-summary { margin-bottom: 16px; }

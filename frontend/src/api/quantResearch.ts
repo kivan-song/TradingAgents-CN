@@ -1,11 +1,18 @@
 import { ApiClient } from './request'
 
 export interface QuantResearchDataStatus {
+  stock_basic_count: number
   daily_quotes_count: number
   financial_records_count: number
   latest_daily_quote_date: string | null
   latest_financial_announcement_date: string | null
   ready: boolean
+  blocking_reasons: string[]
+  requirements: Array<{
+    id: 'stock_basics' | 'daily_quotes' | 'financial_records'
+    ready: boolean
+    count: number
+  }>
 }
 
 export interface QuantCandidate {

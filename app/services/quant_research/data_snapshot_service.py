@@ -15,6 +15,7 @@ class DataSnapshotService:
 
         quotes = database["stock_daily_quotes"]
         financials = database["stock_financial_data"]
+        basics = database["stock_basic_info"]
         latest_quote = await quotes.find({}, {"trade_date": 1, "_id": 0}).sort(
             "trade_date", -1
         ).limit(1).to_list(1)
@@ -23,15 +24,41 @@ class DataSnapshotService:
         ).limit(1).to_list(1)
         daily_quotes_count = await quotes.count_documents({})
         financial_records_count = await financials.count_documents({})
+        stock_basic_count = await basics.count_documents({})
+        requirements = [
+            {
+                "id": "stock_basics",
+                "ready": bool(stock_basic_count),
+                "count": stock_basic_count,
+            },
+            {
+                "id": "daily_quotes",
+                "ready": bool(daily_quotes_count),
+                "count": daily_quotes_count,
+            },
+            {
+                "id": "financial_records",
+                "ready": bool(financial_records_count),
+                "count": financial_records_count,
+            },
+        ]
+        blocking_reasons = [
+            f"missing_{requirement['id']}"
+            for requirement in requirements
+            if not requirement["ready"]
+        ]
 
         return {
+            "stock_basic_count": stock_basic_count,
             "daily_quotes_count": daily_quotes_count,
             "financial_records_count": financial_records_count,
             "latest_daily_quote_date": latest_quote[0].get("trade_date") if latest_quote else None,
             "latest_financial_announcement_date": (
                 latest_financial[0].get("ann_date") if latest_financial else None
             ),
-            "ready": bool(daily_quotes_count and financial_records_count),
+            "ready": not blocking_reasons,
+            "blocking_reasons": blocking_reasons,
+            "requirements": requirements,
         }
 
     async def load_snapshot(

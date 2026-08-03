@@ -31,6 +31,7 @@ class FakeCollection:
 
 def test_data_status_reports_history_and_financial_readiness():
     database = {
+        "stock_basic_info": FakeCollection(3_000, {"code": "600000"}),
         "stock_daily_quotes": FakeCollection(1_000, {"trade_date": "2024-06-28"}),
         "stock_financial_data": FakeCollection(500, {"ann_date": "2024-06-20"}),
     }
@@ -38,9 +39,36 @@ def test_data_status_reports_history_and_financial_readiness():
     status = asyncio.run(DataSnapshotService(database).get_data_status())
 
     assert status == {
+        "stock_basic_count": 3_000,
         "daily_quotes_count": 1_000,
         "financial_records_count": 500,
         "latest_daily_quote_date": "2024-06-28",
         "latest_financial_announcement_date": "2024-06-20",
         "ready": True,
+        "blocking_reasons": [],
+        "requirements": [
+            {"id": "stock_basics", "ready": True, "count": 3_000},
+            {"id": "daily_quotes", "ready": True, "count": 1_000},
+            {"id": "financial_records", "ready": True, "count": 500},
+        ],
     }
+
+
+def test_data_status_explains_each_missing_research_requirement():
+    database = {
+        "stock_basic_info": FakeCollection(0, None),
+        "stock_daily_quotes": FakeCollection(20, {"trade_date": "2024-06-28"}),
+        "stock_financial_data": FakeCollection(0, None),
+    }
+
+    status = asyncio.run(DataSnapshotService(database).get_data_status())
+
+    assert status["ready"] is False
+    assert status["blocking_reasons"] == [
+        "missing_stock_basics", "missing_financial_records"
+    ]
+    assert status["requirements"] == [
+        {"id": "stock_basics", "ready": False, "count": 0},
+        {"id": "daily_quotes", "ready": True, "count": 20},
+        {"id": "financial_records", "ready": False, "count": 0},
+    ]
