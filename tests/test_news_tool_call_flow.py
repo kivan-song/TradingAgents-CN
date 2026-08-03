@@ -1,5 +1,6 @@
 """Regression tests for the news analyst's LangGraph tool-call flow."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -163,6 +164,14 @@ def test_only_tool_bound_responses_are_normalized_as_dsml_calls():
 
     assert normalized.content == ""
     assert normalized.tool_calls[0]["name"] == "get_stock_news_unified"
+
+
+def test_news_tool_node_uses_the_same_stock_code_tool_contract_as_the_analyst():
+    """The graph must not execute the legacy ticker/curr_date tool under the same name."""
+    graph_source = Path("tradingagents/graph/trading_graph.py").read_text(encoding="utf-8")
+
+    assert "create_unified_news_tool(self.toolkit)" in graph_source
+    assert "self.toolkit.get_stock_news_unified," not in graph_source
 
 
 @patch.object(news_analyst, "create_unified_news_tool", lambda toolkit: DummyNewsTool())

@@ -13,6 +13,7 @@ from tradingagents.llm_clients.provider_keys import env_key_for_provider, normal
 from langgraph.prebuilt import ToolNode
 
 from tradingagents.agents import Toolkit
+from tradingagents.tools.unified_news_tool import create_unified_news_tool
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import FinancialSituationMemory
 
@@ -660,7 +661,9 @@ class TradingAgentsGraph:
             "news": ToolNode(
                 [
                     # 统一工具（推荐）
-                    self.toolkit.get_stock_news_unified,
+                    # Keep this schema identical to the tool bound by News Analyst:
+                    # get_stock_news_unified(stock_code, max_news).
+                    create_unified_news_tool(self.toolkit),
                     # 在线工具（备用）
                     self.toolkit.get_global_news_openai,
                     self.toolkit.get_google_news,
