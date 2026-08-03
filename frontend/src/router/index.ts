@@ -381,6 +381,25 @@ const routes: RouteRecordRaw[] = [
       }
     ]
   },
+  {
+    path: '/quant-research',
+    name: 'QuantResearch',
+    component: () => import('@/layouts/BasicLayout.vue'),
+    meta: {
+      title: '策略研究',
+      icon: 'DataAnalysis',
+      requiresAuth: true,
+      transition: 'slide-up'
+    },
+    children: [
+      {
+        path: '',
+        name: 'QuantResearchHome',
+        component: () => import('@/views/QuantResearch/index.vue'),
+        meta: { title: '策略研究', requiresAuth: true }
+      }
+    ]
+  },
 
   {
     path: '/:pathMatch(.*)*',
