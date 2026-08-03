@@ -47,4 +47,21 @@ export const quantResearchApi = {
     { signal_date: signalDate },
     { showLoading: true },
   ),
+  startHistoricalQuoteSync: (startDate: string, endDate: string) => ApiClient.post<{
+    status: string
+    data_source: string
+    start_date: string
+    end_date: string
+  }>('/api/quant-research/historical-quotes/sync', {
+    start_date: startDate,
+    end_date: endDate,
+  }),
+  startHistoricalValuationSync: (startDate: string, endDate: string) => ApiClient.post<{
+    status: string
+    start_date: string
+    end_date: string
+  }>('/api/quant-research/historical-valuations/sync', {
+    start_date: startDate,
+    end_date: endDate,
+  }),
 }

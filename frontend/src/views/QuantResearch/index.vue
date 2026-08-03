@@ -57,11 +57,34 @@
             </div>
           </div>
           <el-button v-if="!status?.ready" class="sync-button" type="primary" plain @click="goToSync">
-            前往同步数据
+            同步基础资料
           </el-button>
         </el-card>
       </el-col>
     </el-row>
+
+    <el-card class="sync-card" header="补齐研究行情与估值">
+      <p class="sync-description">
+        此处只补研究所需的历史日线与同期 PE/PB。请先执行第 1 步，待后台完成后再执行第 2 步；基础资料和财务指标仍需分别在同步中心处理。
+      </p>
+      <div class="sync-toolbar">
+        <el-date-picker
+          v-model="syncRange"
+          type="daterange"
+          range-separator="至"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          value-format="YYYY-MM-DD"
+          :clearable="false"
+        />
+        <el-button type="primary" :loading="syncingQuotes" @click="startQuoteSync">
+          1. 同步历史日线（Tushare）
+        </el-button>
+        <el-button :loading="syncingValuations" :disabled="!syncRange?.length" @click="startValuationSync">
+          2. 回填同期 PE/PB（Tushare）
+        </el-button>
+      </div>
+    </el-card>
 
     <el-card class="preview-card" header="候选股预览">
       <div class="preview-toolbar">
@@ -109,15 +132,18 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus } from '@/api/quantResearch'
 
 const strategy = ref<Record<string, any> | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
 const preview = ref<CandidatePreview | null>(null)
 const signalDate = ref('')
+const syncRange = ref<string[]>([])
 const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
+const syncingQuotes = ref(false)
+const syncingValuations = ref(false)
 const router = useRouter()
 
 const requirementLabel = (id: string) => ({
@@ -127,6 +153,48 @@ const requirementLabel = (id: string) => ({
 }[id] || id)
 
 const goToSync = () => router.push('/settings/sync')
+
+const selectedSyncRange = () => {
+  if (syncRange.value.length !== 2) {
+    ElMessage.warning('请先选择要同步的历史日期范围')
+    return null
+  }
+  return syncRange.value
+}
+
+const startQuoteSync = async () => {
+  const range = selectedSyncRange()
+  if (!range) return
+  await ElMessageBox.confirm(
+    `将通过 Tushare 同步 ${range[0]} 至 ${range[1]} 的全市场历史日线，任务可能需要较长时间。`,
+    '确认启动日线同步',
+    { type: 'warning' },
+  )
+  syncingQuotes.value = true
+  try {
+    await quantResearchApi.startHistoricalQuoteSync(range[0], range[1])
+    ElMessage.success('历史日线同步已在后台启动；完成后再执行 PE/PB 回填')
+  } finally {
+    syncingQuotes.value = false
+  }
+}
+
+const startValuationSync = async () => {
+  const range = selectedSyncRange()
+  if (!range) return
+  await ElMessageBox.confirm(
+    `将通过 Tushare 回填 ${range[0]} 至 ${range[1]} 的 PE/PB；请确认对应日线已同步完成。`,
+    '确认启动估值回填',
+    { type: 'warning' },
+  )
+  syncingValuations.value = true
+  try {
+    await quantResearchApi.startHistoricalValuationSync(range[0], range[1])
+    ElMessage.success('PE/PB 回填已在后台启动；稍后刷新数据就绪状态')
+  } finally {
+    syncingValuations.value = false
+  }
+}
 
 const loadInitialData = async () => {
   loadingStrategy.value = true
@@ -168,6 +236,9 @@ onMounted(loadInitialData)
 .requirement-list { display: grid; gap: 8px; }
 .requirement-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sync-button { margin-top: 16px; }
+.sync-card { margin-top: 16px; }
+.sync-description { margin: 0 0 12px; color: var(--el-text-color-secondary); }
+.sync-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .preview-card { min-height: 360px; }
 .preview-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .preview-summary { margin-bottom: 16px; }
