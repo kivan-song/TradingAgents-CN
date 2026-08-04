@@ -45,3 +45,22 @@ def test_valuation_sync_updates_existing_daily_quotes_for_each_requested_date():
 
     assert result == {"trading_days": 2, "valuation_records": 2, "updated_quotes": 2}
     assert len(quotes.operations) == 2
+
+
+def test_valuation_sync_reports_each_processed_trading_day():
+    quotes = FakeQuotes()
+    updates = []
+
+    async def fake_fetch(_trade_date):
+        return [{"ts_code": "600000.SH", "pe": 8.2, "pb": 0.7}]
+
+    async def record_update(done, total, message):
+        updates.append((done, total, message))
+
+    asyncio.run(
+        ValuationSyncService({"stock_daily_quotes": quotes}, fetch_daily_basic=fake_fetch).sync(
+            "2024-06-27", "2024-06-28", progress_callback=record_update
+        )
+    )
+
+    assert [update[:2] for update in updates] == [(1, 2), (2, 2)]

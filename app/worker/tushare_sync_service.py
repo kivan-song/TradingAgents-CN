@@ -548,7 +548,8 @@ class TushareSyncService:
         incremental: bool = True,
         all_history: bool = False,
         period: str = "daily",
-        job_id: str = None
+        job_id: str = None,
+        progress_callback = None,
     ) -> Dict[str, Any]:
         """
         同步历史数据
@@ -695,6 +696,12 @@ class TushareSyncService:
                             progress_percent,
                             f"正在同步 {symbol} ({i + 1}/{len(symbols)})"
                         )
+                    if progress_callback:
+                        await progress_callback(
+                            i + 1,
+                            len(symbols),
+                            f"正在同步 {symbol} ({i + 1}/{len(symbols)})",
+                        )
 
                     # 每50个股票输出一次详细日志
                     if (i + 1) % 50 == 0 or (i + 1) == len(symbols):
@@ -726,6 +733,12 @@ class TushareSyncService:
                         f"   错误信息: {str(e)}\n"
                         f"   堆栈跟踪:\n{error_details}"
                     )
+                    if progress_callback:
+                        await progress_callback(
+                            i + 1,
+                            len(symbols),
+                            f"{symbol} 同步失败，继续处理下一只股票 ({i + 1}/{len(symbols)})",
+                        )
 
             # 4. 完成统计
             stats["end_time"] = datetime.utcnow()

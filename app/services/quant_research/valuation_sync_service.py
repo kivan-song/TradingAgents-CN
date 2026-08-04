@@ -14,7 +14,12 @@ class ValuationSyncService:
         self.database = database
         self.fetch_daily_basic = fetch_daily_basic or self._fetch_tushare_daily_basic
 
-    async def sync(self, start_date: str, end_date: str) -> dict[str, int]:
+    async def sync(
+        self,
+        start_date: str,
+        end_date: str,
+        progress_callback: Callable[[int, int, str], Awaitable[None]] | None = None,
+    ) -> dict[str, int]:
         """Backfill PE/PB only for dates already present in daily quote history."""
         database = self.database
         if database is None:
@@ -33,12 +38,18 @@ class ValuationSyncService:
         )
         valuation_records = 0
         updated_quotes = 0
-        for trade_date in trading_days:
+        for index, trade_date in enumerate(trading_days, start=1):
             records = self.build_valuation_records(
                 trade_date, await self.fetch_daily_basic(trade_date)
             )
             valuation_records += len(records)
             if not records:
+                if progress_callback:
+                    await progress_callback(
+                        index,
+                        len(trading_days),
+                        f"已检查 {index}/{len(trading_days)} 个交易日的 PE/PB",
+                    )
                 continue
 
             from pymongo import UpdateMany
@@ -56,6 +67,12 @@ class ValuationSyncService:
             ]
             write_result = await quotes.bulk_write(operations, ordered=False)
             updated_quotes += write_result.modified_count
+            if progress_callback:
+                await progress_callback(
+                    index,
+                    len(trading_days),
+                    f"已回填 {index}/{len(trading_days)} 个交易日的 PE/PB",
+                )
 
         return {
             "trading_days": len(trading_days),
