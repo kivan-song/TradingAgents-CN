@@ -27,15 +27,7 @@ class ValuationSyncService:
 
             database = get_mongo_db()
         quotes = database["stock_daily_quotes"]
-        trading_days = sorted(
-            await quotes.distinct(
-                "trade_date",
-                {
-                    "period": "daily",
-                    "trade_date": {"$gte": start_date, "$lte": end_date},
-                },
-            )
-        )
+        trading_days = await self.get_trading_days(start_date, end_date, quotes)
         if not trading_days:
             if progress_callback:
                 await progress_callback(0, 0, "未找到历史日线，请先完成日线同步")
@@ -83,6 +75,21 @@ class ValuationSyncService:
             "valuation_records": valuation_records,
             "updated_quotes": updated_quotes,
         }
+
+    async def get_trading_days(self, start_date: str, end_date: str, quotes=None) -> list[str]:
+        if quotes is None:
+            database = self.database
+            if database is None:
+                from app.core.database import get_mongo_db
+
+                database = get_mongo_db()
+            quotes = database["stock_daily_quotes"]
+        return sorted(
+            await quotes.distinct(
+                "trade_date",
+                {"period": "daily", "trade_date": {"$gte": start_date, "$lte": end_date}},
+            )
+        )
 
     @staticmethod
     def build_valuation_records(

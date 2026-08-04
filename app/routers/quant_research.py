@@ -44,6 +44,11 @@ async def start_historical_valuation_sync(
     background_tasks: BackgroundTasks,
     user: dict = Depends(get_current_user),
 ):
+    available_days = await ValuationSyncService().get_trading_days(
+        request.start_date.isoformat(), request.end_date.isoformat()
+    )
+    if not available_days:
+        raise HTTPException(status_code=409, detail="所选范围没有历史日线，请先完成日线同步")
     task = await ResearchSyncTaskService().create_task(
         "historical_valuations", user["id"], request.start_date.isoformat(), request.end_date.isoformat()
     )
@@ -78,12 +83,18 @@ async def run_quote_sync(task_id: str, start_date: str, end_date: str) -> None:
     tasks = ResearchSyncTaskService()
     try:
         await tasks.start_task(task_id)
-        await HistoricalQuoteSyncService().sync(
+        result = await HistoricalQuoteSyncService().sync(
             start_date,
             end_date,
             lambda done, total, message: tasks.update_progress(task_id, done, total, message),
         )
-        await tasks.complete_task(task_id, "历史日线同步完成")
+        if result.get("total_records", 0) == 0:
+            await tasks.fail_task(task_id, "历史日线未保存任何记录，请检查数据源或日期范围")
+        else:
+            await tasks.complete_task(
+                task_id,
+                f"历史日线同步完成：成功 {result.get('success_count', 0)} 只，保存 {result['total_records']} 条",
+            )
     except Exception as error:
         await tasks.fail_task(task_id, str(error))
 

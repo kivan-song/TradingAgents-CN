@@ -42,3 +42,25 @@ def test_task_lookup_rejects_another_users_task(monkeypatch):
         assert error.status_code == 404
     else:
         raise AssertionError("Expected task lookup to reject another user")
+
+
+def test_quote_runner_fails_when_no_daily_records_were_saved(monkeypatch):
+    from app.routers.quant_research import run_quote_sync
+
+    events = []
+
+    class FakeTasks:
+        async def start_task(self, _task_id): events.append("started")
+        async def update_progress(self, *_args): pass
+        async def complete_task(self, _task_id, message): events.append(("completed", message))
+        async def fail_task(self, _task_id, message): events.append(("failed", message))
+
+    class FakeQuotes:
+        async def sync(self, *_args): return {"success_count": 0, "error_count": 70, "total_records": 0}
+
+    monkeypatch.setattr("app.routers.quant_research.ResearchSyncTaskService", FakeTasks)
+    monkeypatch.setattr("app.routers.quant_research.HistoricalQuoteSyncService", FakeQuotes)
+
+    asyncio.run(run_quote_sync("task-1", "2024-01-01", "2024-06-28"))
+
+    assert events[-1] == ("failed", "历史日线未保存任何记录，请检查数据源或日期范围")
