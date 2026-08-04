@@ -326,6 +326,25 @@ class HistoricalDataService:
                 doc[key] = self._safe_float(value)
         
         return doc
+
+    @staticmethod
+    def build_research_daily_document(symbol: str, row: Dict[str, Any], latest_adj_factor: float) -> Dict[str, Any]:
+        """Build a research quote that retains raw prices and an explicit qfq series."""
+        factor = float(row["adj_factor"])
+        if factor <= 0 or latest_adj_factor <= 0:
+            raise ValueError("adj_factor must be positive")
+        document = {
+            "symbol": symbol,
+            "trade_date": row["trade_date"],
+            "adj_factor": factor,
+            "validation": {"status": "pending"},
+        }
+        for field in ("open", "high", "low", "close"):
+            raw_value = float(row[field])
+            document[f"raw_{field}"] = raw_value
+            document[f"qfq_{field}"] = raw_value * factor / latest_adj_factor
+            document[field] = raw_value
+        return document
     
     def _get_full_symbol(self, symbol: str, market: str) -> str:
         """生成完整股票代码"""
