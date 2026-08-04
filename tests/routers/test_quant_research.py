@@ -53,7 +53,12 @@ def test_preview_endpoint_returns_research_candidates(monkeypatch):
     assert response["data"]["candidates"] == [{"code": "600000"}]
 
 
-def test_valuation_sync_endpoint_queues_a_selected_history_range():
+def test_valuation_sync_endpoint_queues_a_selected_history_range(monkeypatch):
+    class FakeTaskService:
+        async def create_task(self, kind, user_id, start_date, end_date):
+            return {"id": "task-valuation", "kind": kind, "status": "queued"}
+
+    monkeypatch.setattr("app.routers.quant_research.ResearchSyncTaskService", FakeTaskService)
     tasks = BackgroundTasks()
 
     response = asyncio.run(
@@ -67,12 +72,17 @@ def test_valuation_sync_endpoint_queues_a_selected_history_range():
     )
 
     assert response["data"] == {
-        "status": "started", "start_date": "2024-01-01", "end_date": "2024-06-28"
+        "task_id": "task-valuation", "kind": "historical_valuations", "status": "queued"
     }
     assert len(tasks.tasks) == 1
 
 
-def test_quote_sync_endpoint_queues_tushare_daily_history():
+def test_quote_sync_endpoint_queues_tushare_daily_history(monkeypatch):
+    class FakeTaskService:
+        async def create_task(self, kind, user_id, start_date, end_date):
+            return {"id": "task-quotes", "kind": kind, "status": "queued"}
+
+    monkeypatch.setattr("app.routers.quant_research.ResearchSyncTaskService", FakeTaskService)
     tasks = BackgroundTasks()
 
     response = asyncio.run(
@@ -85,6 +95,7 @@ def test_quote_sync_endpoint_queues_tushare_daily_history():
         )
     )
 
-    assert response["data"]["status"] == "started"
-    assert response["data"]["data_source"] == "tushare"
+    assert response["data"] == {
+        "task_id": "task-quotes", "kind": "historical_quotes", "status": "queued"
+    }
     assert len(tasks.tasks) == 1

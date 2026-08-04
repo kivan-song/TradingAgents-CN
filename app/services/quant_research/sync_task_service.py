@@ -81,6 +81,10 @@ class ResearchSyncTaskService:
     async def get_task(self, task_id: str, user_id: str) -> dict | None:
         return await self._collection().find_one({"id": task_id, "user_id": user_id})
 
+    async def get_recent_tasks(self, user_id: str, limit: int = 10) -> list[dict]:
+        cursor = self._collection().find({"user_id": user_id}).sort("created_at", -1).limit(limit)
+        return [task async for task in cursor]
+
     def _collection(self):
         if self.collection is None:
             from app.core.database import get_mongo_db
