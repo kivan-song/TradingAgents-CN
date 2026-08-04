@@ -39,6 +39,25 @@ export interface CandidatePreview {
   candidates: QuantCandidate[]
 }
 
+export interface ResearchSyncTask {
+  id: string
+  kind: 'historical_quotes' | 'historical_valuations'
+  start_date: string
+  end_date: string
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  progress: number
+  processed_count: number
+  total_count: number
+  message: string
+  error: string | null
+}
+
+export interface StartedResearchSyncTask {
+  task_id: string
+  kind: ResearchSyncTask['kind']
+  status: ResearchSyncTask['status']
+}
+
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<Record<string, unknown>>('/api/quant-research/strategy'),
   getDataStatus: () => ApiClient.get<QuantResearchDataStatus>('/api/quant-research/data-status'),
@@ -47,21 +66,14 @@ export const quantResearchApi = {
     { signal_date: signalDate },
     { showLoading: true },
   ),
-  startHistoricalQuoteSync: (startDate: string, endDate: string) => ApiClient.post<{
-    status: string
-    data_source: string
-    start_date: string
-    end_date: string
-  }>('/api/quant-research/historical-quotes/sync', {
+  startHistoricalQuoteSync: (startDate: string, endDate: string) => ApiClient.post<StartedResearchSyncTask>('/api/quant-research/historical-quotes/sync', {
     start_date: startDate,
     end_date: endDate,
   }),
-  startHistoricalValuationSync: (startDate: string, endDate: string) => ApiClient.post<{
-    status: string
-    start_date: string
-    end_date: string
-  }>('/api/quant-research/historical-valuations/sync', {
+  startHistoricalValuationSync: (startDate: string, endDate: string) => ApiClient.post<StartedResearchSyncTask>('/api/quant-research/historical-valuations/sync', {
     start_date: startDate,
     end_date: endDate,
   }),
+  getRecentSyncTasks: () => ApiClient.get<ResearchSyncTask[]>('/api/quant-research/sync-tasks/recent'),
+  getSyncTask: (taskId: string) => ApiClient.get<ResearchSyncTask>(`/api/quant-research/sync-tasks/${taskId}`),
 }

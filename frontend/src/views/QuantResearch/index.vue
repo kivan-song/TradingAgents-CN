@@ -84,6 +84,17 @@
           2. 回填同期 PE/PB（Tushare）
         </el-button>
       </div>
+      <div v-if="syncTasks.length" class="sync-task-list">
+        <el-card v-for="task in syncTasks" :key="task.id" shadow="never" class="sync-task">
+          <div class="sync-task-title">
+            <span>{{ taskKindLabel(task.kind) }}（{{ task.start_date }} 至 {{ task.end_date }}）</span>
+            <el-tag :type="taskStatusType(task.status)">{{ taskStatusLabel(task.status) }}</el-tag>
+          </div>
+          <el-progress :percentage="task.progress" :status="task.status === 'failed' ? 'exception' : task.status === 'completed' ? 'success' : undefined" />
+          <div class="sync-task-detail">{{ task.processed_count }} / {{ task.total_count }} · {{ task.message }}</div>
+          <el-text v-if="task.error" type="danger">{{ task.error }}</el-text>
+        </el-card>
+      </div>
     </el-card>
 
     <el-card class="preview-card" header="候选股预览">
@@ -130,10 +141,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus } from '@/api/quantResearch'
+import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus, type ResearchSyncTask } from '@/api/quantResearch'
 
 const strategy = ref<Record<string, any> | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
@@ -144,6 +155,9 @@ const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
 const syncingQuotes = ref(false)
 const syncingValuations = ref(false)
+const syncTasks = ref<ResearchSyncTask[]>([])
+const streamControllers = new Map<string, AbortController>()
+const pollingTimers = new Map<string, number>()
 const router = useRouter()
 
 const requirementLabel = (id: string) => ({
@@ -153,6 +167,61 @@ const requirementLabel = (id: string) => ({
 }[id] || id)
 
 const goToSync = () => router.push('/settings/sync')
+
+const taskKindLabel = (kind: ResearchSyncTask['kind']) => kind === 'historical_quotes' ? '历史日线同步' : 'PE/PB 回填'
+const taskStatusLabel = (status: ResearchSyncTask['status']) => ({ queued: '等待中', running: '进行中', completed: '已完成', failed: '失败' }[status])
+const taskStatusType = (status: ResearchSyncTask['status']): 'info' | 'warning' | 'success' | 'danger' => ({ queued: 'info', running: 'warning', completed: 'success', failed: 'danger' } as const)[status]
+const isActiveTask = (task: ResearchSyncTask) => task.status === 'queued' || task.status === 'running'
+
+const applyTask = (task: ResearchSyncTask) => {
+  const index = syncTasks.value.findIndex(item => item.id === task.id)
+  if (index >= 0) syncTasks.value[index] = task
+  else syncTasks.value.unshift(task)
+  if (!isActiveTask(task)) {
+    streamControllers.get(task.id)?.abort()
+    streamControllers.delete(task.id)
+    const timer = pollingTimers.get(task.id)
+    if (timer) window.clearInterval(timer)
+    pollingTimers.delete(task.id)
+  }
+}
+
+const startPolling = (taskId: string) => {
+  if (pollingTimers.has(taskId)) return
+  const timer = window.setInterval(async () => {
+    try { applyTask((await quantResearchApi.getSyncTask(taskId)).data) } catch { /* request client shows errors */ }
+  }, 5000)
+  pollingTimers.set(taskId, timer)
+}
+
+const streamTask = async (taskId: string) => {
+  if (streamControllers.has(taskId)) return
+  const controller = new AbortController()
+  streamControllers.set(taskId, controller)
+  try {
+    const token = localStorage.getItem('auth-token') || ''
+    const response = await fetch(`/api/quant-research/sync-tasks/${taskId}/events`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+    if (!response.ok || !response.body) throw new Error('实时连接不可用')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const events = buffer.split('\n\n')
+      buffer = events.pop() || ''
+      events.forEach(event => {
+        const payload = event.split('\n').find(line => line.startsWith('data: '))?.slice(6)
+        if (payload) applyTask(JSON.parse(payload))
+      })
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) startPolling(taskId)
+  } finally {
+    streamControllers.delete(taskId)
+  }
+}
 
 const selectedSyncRange = () => {
   if (syncRange.value.length !== 2) {
@@ -168,11 +237,12 @@ const startQuoteSync = async () => {
   await ElMessageBox.confirm(
     `将通过 Tushare 同步 ${range[0]} 至 ${range[1]} 的全市场历史日线，任务可能需要较长时间。`,
     '确认启动日线同步',
-    { type: 'warning' },
+    { type: 'warning' as const },
   )
   syncingQuotes.value = true
   try {
-    await quantResearchApi.startHistoricalQuoteSync(range[0], range[1])
+    const task = (await quantResearchApi.startHistoricalQuoteSync(range[0], range[1])).data
+    await streamTask(task.task_id)
     ElMessage.success('历史日线同步已在后台启动；完成后再执行 PE/PB 回填')
   } finally {
     syncingQuotes.value = false
@@ -185,11 +255,12 @@ const startValuationSync = async () => {
   await ElMessageBox.confirm(
     `将通过 Tushare 回填 ${range[0]} 至 ${range[1]} 的 PE/PB；请确认对应日线已同步完成。`,
     '确认启动估值回填',
-    { type: 'warning' },
+    { type: 'warning' as const },
   )
   syncingValuations.value = true
   try {
-    await quantResearchApi.startHistoricalValuationSync(range[0], range[1])
+    const task = (await quantResearchApi.startHistoricalValuationSync(range[0], range[1])).data
+    await streamTask(task.task_id)
     ElMessage.success('PE/PB 回填已在后台启动；稍后刷新数据就绪状态')
   } finally {
     syncingValuations.value = false
@@ -207,6 +278,8 @@ const loadInitialData = async () => {
     strategy.value = strategyResponse.data
     status.value = statusResponse.data
     signalDate.value = statusResponse.data.latest_daily_quote_date || ''
+    syncTasks.value = (await quantResearchApi.getRecentSyncTasks()).data
+    syncTasks.value.filter(isActiveTask).forEach(task => streamTask(task.id))
   } finally {
     loadingStrategy.value = false
     loadingStatus.value = false
@@ -223,6 +296,10 @@ const loadPreview = async () => {
 }
 
 onMounted(loadInitialData)
+onBeforeUnmount(() => {
+  streamControllers.forEach(controller => controller.abort())
+  pollingTimers.forEach(timer => window.clearInterval(timer))
+})
 </script>
 
 <style scoped lang="scss">
@@ -239,6 +316,10 @@ onMounted(loadInitialData)
 .sync-card { margin-top: 16px; }
 .sync-description { margin: 0 0 12px; color: var(--el-text-color-secondary); }
 .sync-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sync-task-list { display: grid; gap: 8px; margin-top: 16px; }
+.sync-task { background: var(--el-fill-color-lighter); }
+.sync-task-title { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.sync-task-detail { margin-top: 8px; color: var(--el-text-color-secondary); font-size: 13px; }
 .preview-card { min-height: 360px; }
 .preview-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .preview-summary { margin-bottom: 16px; }
