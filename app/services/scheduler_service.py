@@ -807,6 +807,67 @@ class SchedulerService:
             progress=None  # 错过时不设置进度
         ))
 
+    async def create_execution(self, job_id: str, *, is_manual: bool = False):
+        """Create a running execution record that can receive live progress updates."""
+        db = self._get_db()
+        job = self.scheduler.get_job(job_id)
+        now = get_utc8_now()
+        result = await db.scheduler_executions.insert_one({
+            "job_id": job_id,
+            "job_name": job.name if job else job_id,
+            "status": "running",
+            "progress": 0,
+            "scheduled_time": now,
+            "timestamp": now,
+            "updated_at": now,
+            "is_manual": is_manual,
+        })
+        return result.inserted_id
+
+    async def update_execution(
+        self,
+        execution_id,
+        *,
+        stage: str,
+        progress: int,
+        current_item: str | None = None,
+        processed_items: int | None = None,
+        total_items: int | None = None,
+        message: str | None = None,
+    ) -> None:
+        """Update a running execution record in place for the scheduler UI."""
+        update = {
+            "stage": stage,
+            "progress": max(0, min(100, progress)),
+            "updated_at": get_utc8_now(),
+        }
+        if current_item is not None:
+            update["current_item"] = current_item
+        if processed_items is not None:
+            update["processed_items"] = processed_items
+        if total_items is not None:
+            update["total_items"] = total_items
+        if message is not None:
+            update["progress_message"] = message
+        await self._get_db().scheduler_executions.update_one(
+            {"_id": execution_id, "status": "running"}, {"$set": update}
+        )
+
+    async def finish_execution(self, execution_id, *, status: str, summary: dict | None = None) -> None:
+        """Finish a live execution record without inserting a duplicate history item."""
+        if status not in {"success", "failed", "skipped"}:
+            raise ValueError(f"Unsupported execution status: {status}")
+        update = {
+            "status": status,
+            "updated_at": get_utc8_now(),
+            "summary": summary or {},
+        }
+        if status == "success":
+            update["progress"] = 100
+        await self._get_db().scheduler_executions.update_one(
+            {"_id": execution_id, "status": "running"}, {"$set": update}
+        )
+
     async def _record_job_execution(
         self,
         job_id: str,
@@ -1157,4 +1218,3 @@ async def update_job_progress(
 
     except Exception as e:
         logger.error(f"❌ 更新任务进度失败: {e}")
-
