@@ -36,6 +36,10 @@ class ValuationSyncService:
                 },
             )
         )
+        if not trading_days:
+            if progress_callback:
+                await progress_callback(0, 0, "未找到历史日线，请先完成日线同步")
+            return {"trading_days": 0, "valuation_records": 0, "updated_quotes": 0}
         valuation_records = 0
         updated_quotes = 0
         for index, trade_date in enumerate(trading_days, start=1):

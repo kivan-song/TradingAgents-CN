@@ -64,3 +64,22 @@ def test_valuation_sync_reports_each_processed_trading_day():
     )
 
     assert [update[:2] for update in updates] == [(1, 2), (2, 2)]
+
+
+def test_valuation_sync_reports_that_no_daily_quotes_are_available():
+    class EmptyQuotes(FakeQuotes):
+        async def distinct(self, _field, _query):
+            return []
+
+    updates = []
+
+    async def record_update(done, total, message):
+        updates.append((done, total, message))
+
+    asyncio.run(
+        ValuationSyncService({"stock_daily_quotes": EmptyQuotes()}).sync(
+            "2024-06-27", "2024-06-28", progress_callback=record_update
+        )
+    )
+
+    assert updates == [(0, 0, "未找到历史日线，请先完成日线同步")]

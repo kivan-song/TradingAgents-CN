@@ -92,12 +92,17 @@ async def run_valuation_sync(task_id: str, start_date: str, end_date: str) -> No
     tasks = ResearchSyncTaskService()
     try:
         await tasks.start_task(task_id)
-        await ValuationSyncService().sync(
+        result = await ValuationSyncService().sync(
             start_date,
             end_date,
             lambda done, total, message: tasks.update_progress(task_id, done, total, message),
         )
-        await tasks.complete_task(task_id, "PE/PB 回填完成")
+        message = (
+            "未找到历史日线，请先完成日线同步"
+            if result["trading_days"] == 0
+            else "PE/PB 回填完成"
+        )
+        await tasks.complete_task(task_id, message)
     except Exception as error:
         await tasks.fail_task(task_id, str(error))
 
