@@ -1,5 +1,7 @@
 import asyncio
 
+from bson import ObjectId
+
 from app.services.quant_research.sync_task_service import ResearchSyncTaskService
 
 
@@ -57,3 +59,16 @@ def test_fail_task_keeps_error_and_terminal_status():
 
     assert failed["status"] == "failed"
     assert failed["error"] == "Tushare token unavailable"
+
+
+def test_get_task_removes_mongodb_internal_identifier():
+    collection = FakeTasks()
+    service = ResearchSyncTaskService(collection=collection, redis=FakeRedis())
+    task = asyncio.run(
+        service.create_task("historical_quotes", "user-1", "2024-01-01", "2024-06-28")
+    )
+    collection.records[task["id"]]["_id"] = ObjectId()
+
+    found = asyncio.run(service.get_task(task["id"], "user-1"))
+
+    assert "_id" not in found

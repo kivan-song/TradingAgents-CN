@@ -35,7 +35,7 @@ class ResearchSyncTaskService:
             "updated_at": now,
         }
         await collection.insert_one(task)
-        return task
+        return self._public(task)
 
     async def start_task(self, task_id: str) -> dict | None:
         return await self._update(task_id, {"status": "running", "message": "正在准备数据"})
@@ -79,11 +79,11 @@ class ResearchSyncTaskService:
         return task
 
     async def get_task(self, task_id: str, user_id: str) -> dict | None:
-        return await self._collection().find_one({"id": task_id, "user_id": user_id})
+        return self._public(await self._collection().find_one({"id": task_id, "user_id": user_id}))
 
     async def get_recent_tasks(self, user_id: str, limit: int = 10) -> list[dict]:
         cursor = self._collection().find({"user_id": user_id}).sort("created_at", -1).limit(limit)
-        return [task async for task in cursor]
+        return [self._public(task) async for task in cursor]
 
     def _collection(self):
         if self.collection is None:
@@ -99,9 +99,10 @@ class ResearchSyncTaskService:
             values["started_at"] = now
         if terminal:
             values["completed_at"] = now
-        return await self._collection().find_one_and_update(
+        task = await self._collection().find_one_and_update(
             {"id": task_id}, {"$set": values}, return_document=ReturnDocument.AFTER
         )
+        return self._public(task)
 
     async def _publish(self, task: dict) -> None:
         if self.redis is None:
@@ -118,3 +119,9 @@ class ResearchSyncTaskService:
         if isinstance(value, datetime):
             return value.isoformat()
         raise TypeError(f"Unsupported JSON value: {type(value)!r}")
+
+    @staticmethod
+    def _public(task: dict | None) -> dict | None:
+        if task is None:
+            return None
+        return {key: value for key, value in task.items() if key != "_id"}
