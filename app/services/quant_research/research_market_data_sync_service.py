@@ -57,7 +57,12 @@ class ResearchMarketDataSyncService:
             self.provider = get_tushare_provider()
         if not state["initialized"]:
             start, end = self.initialization_range(latest_trading_day)
-            return await self.provider.get_open_trading_days(start, end)
+            trading_days = await self.provider.get_open_trading_days(start, end)
+            if trading_days and hasattr(self.provider, "get_adj_factors_for_trade_date"):
+                self.latest_factor_by_symbol = await self.provider.get_adj_factors_for_trade_date(
+                    trading_days[-1]
+                )
+            return trading_days
         return self.build_pending_dates(state["last_successful_trade_date"], [latest_trading_day])
 
     async def sync_day(self, trade_date: str) -> None:
@@ -110,6 +115,40 @@ class ResearchMarketDataSyncService:
         return [str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6) async for row in cursor if row.get("code") or row.get("symbol")]
 
     async def sync_quotes_for_day(self, trade_date: str, progress_callback=None) -> int:
+        if self.provider is None:
+            from tradingagents.dataflows.providers.china.tushare import get_tushare_provider
+
+            self.provider = get_tushare_provider()
+        if hasattr(self.provider, "get_research_daily_data_for_trade_date"):
+            if self.historical_service is None:
+                from app.services.historical_data_service import get_historical_data_service
+
+                self.historical_service = await get_historical_data_service()
+            frame = await self.provider.get_research_daily_data_for_trade_date(trade_date)
+            if frame is None or frame.empty:
+                return 0
+            active_symbols = set(await self.active_a_share_symbols())
+            from app.services.historical_data_service import HistoricalDataService
+
+            documents = []
+            for row in frame.to_dict("records"):
+                symbol = str(row.get("symbol") or row.get("ts_code") or "").split(".")[0].zfill(6)
+                if symbol not in active_symbols:
+                    continue
+                documents.append(
+                    HistoricalDataService.build_research_daily_document(
+                        symbol,
+                        row,
+                        self.latest_factor_by_symbol.get(symbol, float(row["adj_factor"])),
+                    )
+                )
+            saved = await self.historical_service.save_research_daily_documents(documents)
+            if progress_callback:
+                result = progress_callback(len(documents), len(documents), trade_date)
+                if inspect.isawaitable(result):
+                    await result
+            return saved
+
         symbols = await self.active_a_share_symbols()
         saved = 0
         for index, symbol in enumerate(symbols, start=1):

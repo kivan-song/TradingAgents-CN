@@ -661,7 +661,10 @@ class TushareProvider(BaseStockDataProvider):
     @staticmethod
     def merge_research_daily_data(daily: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
         """Join raw Tushare daily prices with their point-in-time adjustment factors."""
-        return daily.merge(factors[["trade_date", "adj_factor"]], on="trade_date", how="inner")
+        keys = ["trade_date"]
+        if "ts_code" in daily and "ts_code" in factors:
+            keys.insert(0, "ts_code")
+        return daily.merge(factors[[*keys, "adj_factor"]], on=keys, how="inner")
 
     async def get_research_daily_data(
         self, symbol: str, start_date: str, end_date: str
@@ -681,6 +684,38 @@ class TushareProvider(BaseStockDataProvider):
         if daily is None or factors is None or daily.empty or factors.empty:
             return None
         return self.merge_research_daily_data(daily, factors)
+
+    async def get_research_daily_data_for_trade_date(
+        self, trade_date: str
+    ) -> Optional[pd.DataFrame]:
+        """Fetch all A-share raw prices and adjustment factors for one trade date.
+
+        Tushare supports both endpoints with ``trade_date`` alone.  Keeping this
+        request at date granularity prevents thousands of per-symbol factor calls.
+        """
+        if not self.is_available():
+            return None
+        day = self._format_date(trade_date)
+        daily = await asyncio.to_thread(self.api.daily, trade_date=day)
+        factors = await asyncio.to_thread(self.api.adj_factor, trade_date=day)
+        if daily is None or factors is None or daily.empty or factors.empty:
+            return None
+        return self.merge_research_daily_data(daily, factors)
+
+    async def get_adj_factors_for_trade_date(self, trade_date: str) -> dict[str, float]:
+        """Return the full-market adjustment-factor base for one trade date."""
+        if not self.is_available():
+            return {}
+        factors = await asyncio.to_thread(
+            self.api.adj_factor, trade_date=self._format_date(trade_date)
+        )
+        if factors is None or factors.empty:
+            return {}
+        return {
+            str(row["ts_code"]).split(".")[0].zfill(6): float(row["adj_factor"])
+            for row in factors.to_dict("records")
+            if row.get("ts_code") and row.get("adj_factor") is not None
+        }
 
     async def get_latest_adj_factor(self, symbol: str) -> float:
         """Return the latest known adjustment factor used as the qfq base."""

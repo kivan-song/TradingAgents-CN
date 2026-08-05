@@ -76,7 +76,7 @@ async def test_active_a_share_symbols_returns_codes_from_stock_basics():
 @pytest.mark.asyncio
 async def test_sync_quotes_for_day_reports_progress_for_each_symbol():
     events = []
-    service = ResearchMarketDataSyncService()
+    service = ResearchMarketDataSyncService(provider=object())
     service.active_a_share_symbols = _async_value(["000001", "600000"])
     service.sync_symbol_day = lambda symbol, _day: events.append(symbol) or _async_value(1)()
     progress = []
@@ -213,6 +213,62 @@ async def test_tushare_provider_fetches_raw_daily_prices_and_adjustment_factors(
 
 
 @pytest.mark.asyncio
+async def test_tushare_provider_fetches_all_symbols_for_one_trade_date_in_two_requests():
+    from types import SimpleNamespace
+    from tradingagents.dataflows.providers.china.tushare import TushareProvider
+
+    calls = []
+    provider = object.__new__(TushareProvider)
+    provider.api = SimpleNamespace(
+        daily=lambda **kwargs: calls.append(("daily", kwargs)) or pd.DataFrame({
+            "ts_code": ["000001.SZ", "600000.SH"], "trade_date": ["20260804", "20260804"], "close": [10, 20],
+        }),
+        adj_factor=lambda **kwargs: calls.append(("adj_factor", kwargs)) or pd.DataFrame({
+            "ts_code": ["000001.SZ", "600000.SH"], "trade_date": ["20260804", "20260804"], "adj_factor": [2, 3],
+        }),
+    )
+    provider.is_available = lambda: True
+    provider._format_date = lambda value: value.replace("-", "")
+
+    result = await provider.get_research_daily_data_for_trade_date("2026-08-04")
+
+    assert calls == [
+        ("daily", {"trade_date": "20260804"}),
+        ("adj_factor", {"trade_date": "20260804"}),
+    ]
+    assert result.to_dict("records") == [
+        {"ts_code": "000001.SZ", "trade_date": "20260804", "close": 10, "adj_factor": 2},
+        {"ts_code": "600000.SH", "trade_date": "20260804", "close": 20, "adj_factor": 3},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sync_quotes_for_day_uses_one_batched_provider_request():
+    saved = []
+
+    class Provider:
+        async def get_research_daily_data_for_trade_date(self, _trade_date):
+            return pd.DataFrame({
+                "ts_code": ["000001.SZ", "600000.SH"], "trade_date": ["20260804", "20260804"],
+                "open": [10, 20], "high": [12, 22], "low": [9, 19], "close": [11, 21], "adj_factor": [2, 3],
+            })
+
+    class History:
+        async def save_research_daily_documents(self, documents):
+            saved.extend(documents)
+            return len(documents)
+
+    service = ResearchMarketDataSyncService(provider=Provider(), historical_service=History())
+    service.active_a_share_symbols = _async_value(["000001", "600000"])
+    service.latest_factor_by_symbol = {"000001": 4.0, "600000": 3.0}
+    service.sync_symbol_day = lambda *_args: (_ for _ in ()).throw(AssertionError("per-symbol sync must not run"))
+
+    assert await service.sync_quotes_for_day("2026-08-04") == 2
+    assert [document["symbol"] for document in saved] == ["000001", "600000"]
+    assert saved[0]["qfq_close"] == 5.5
+
+
+@pytest.mark.asyncio
 async def test_tushare_provider_uses_latest_adjustment_factor_as_qfq_base():
     from types import SimpleNamespace
     from tradingagents.dataflows.providers.china.tushare import TushareProvider
@@ -255,6 +311,29 @@ async def test_sync_service_uses_five_year_range_before_initialization():
 
     service = ResearchMarketDataSyncService(database={"research_market_data_sync_state": Collection()}, provider=Provider())
     assert await service.pending_trading_days("2026-08-04") == ["2026-08-03", "2026-08-04"]
+
+
+@pytest.mark.asyncio
+async def test_initialization_preloads_latest_factor_for_qfq_batching():
+    class Provider:
+        async def get_open_trading_days(self, _start, _end):
+            return ["2026-08-03", "2026-08-04"]
+
+        async def get_adj_factors_for_trade_date(self, trade_date):
+            assert trade_date == "2026-08-04"
+            return {"000001": 4.0}
+
+    class Collection:
+        async def find_one(self, _query):
+            return None
+
+    service = ResearchMarketDataSyncService(
+        database={"research_market_data_sync_state": Collection()}, provider=Provider()
+    )
+
+    await service.pending_trading_days("2026-08-04")
+
+    assert service.latest_factor_by_symbol == {"000001": 4.0}
 
 
 @pytest.mark.asyncio
