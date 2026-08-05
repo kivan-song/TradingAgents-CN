@@ -1,19 +1,12 @@
 import asyncio
 from datetime import date
 
-from fastapi import BackgroundTasks
-
-from app.models.quant_research import (
-    HistoricalQuoteSyncRequest,
-    HistoricalValuationSyncRequest,
-    SnapshotPreviewRequest,
-)
+from app.models.quant_research import SnapshotPreviewRequest
 from app.routers.quant_research import (
     get_data_status,
     get_strategy,
     preview_candidates,
-    start_historical_quote_sync,
-    start_historical_valuation_sync,
+    router,
 )
 
 
@@ -53,49 +46,9 @@ def test_preview_endpoint_returns_research_candidates(monkeypatch):
     assert response["data"]["candidates"] == [{"code": "600000"}]
 
 
-def test_valuation_sync_endpoint_queues_a_selected_history_range(monkeypatch):
-    class FakeTaskService:
-        async def create_task(self, kind, user_id, start_date, end_date):
-            return {"id": "task-valuation", "kind": kind, "status": "queued"}
+def test_router_does_not_expose_legacy_two_step_research_sync_endpoints():
+    paths = {route.path for route in router.routes}
 
-    monkeypatch.setattr("app.routers.quant_research.ResearchSyncTaskService", FakeTaskService)
-    tasks = BackgroundTasks()
-
-    response = asyncio.run(
-        start_historical_valuation_sync(
-            HistoricalValuationSyncRequest(
-                start_date=date(2024, 1, 1), end_date=date(2024, 6, 28)
-            ),
-            tasks,
-            {"id": "user-1"},
-        )
-    )
-
-    assert response["data"] == {
-        "task_id": "task-valuation", "kind": "historical_valuations", "status": "queued"
-    }
-    assert len(tasks.tasks) == 1
-
-
-def test_quote_sync_endpoint_queues_tushare_daily_history(monkeypatch):
-    class FakeTaskService:
-        async def create_task(self, kind, user_id, start_date, end_date):
-            return {"id": "task-quotes", "kind": kind, "status": "queued"}
-
-    monkeypatch.setattr("app.routers.quant_research.ResearchSyncTaskService", FakeTaskService)
-    tasks = BackgroundTasks()
-
-    response = asyncio.run(
-        start_historical_quote_sync(
-            HistoricalQuoteSyncRequest(
-                start_date=date(2024, 1, 1), end_date=date(2024, 6, 28)
-            ),
-            tasks,
-            {"id": "user-1"},
-        )
-    )
-
-    assert response["data"] == {
-        "task_id": "task-quotes", "kind": "historical_quotes", "status": "queued"
-    }
-    assert len(tasks.tasks) == 1
+    assert "/quant-research/historical-quotes/sync" not in paths
+    assert "/quant-research/historical-valuations/sync" not in paths
+    assert not any("/quant-research/sync-tasks" in path for path in paths)

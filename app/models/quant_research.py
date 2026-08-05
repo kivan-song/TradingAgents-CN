@@ -18,13 +18,3 @@ class BacktestRequest(BaseModel):
 
 class SnapshotPreviewRequest(BaseModel):
     signal_date: date
-
-
-class HistoricalValuationSyncRequest(BaseModel):
-    start_date: date
-    end_date: date
-
-
-class HistoricalQuoteSyncRequest(BaseModel):
-    start_date: date
-    end_date: date
