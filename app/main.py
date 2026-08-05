@@ -60,6 +60,7 @@ from app.worker.baostock_sync_service import (
     run_baostock_historical_sync,
     run_baostock_status_check
 )
+from app.worker.research_market_data_sync import run_research_market_data_sync
 # 港股和美股改为按需获取+缓存模式，不再需要定时同步任务
 # from app.worker.hk_sync_service import ...
 # from app.worker.us_sync_service import ...
@@ -563,6 +564,15 @@ async def lifespan(app: FastAPI):
             id="news_sync",
             name="新闻数据同步（AKShare - 仅自选股）"
         )
+
+        scheduler.add_job(
+            run_research_market_data_sync,
+            CronTrigger.from_crontab(settings.RESEARCH_MARKET_DATA_SYNC_CRON, timezone=settings.TIMEZONE),
+            id="research_market_data_sync",
+            name="研究日线与估值同步",
+        )
+        if not settings.RESEARCH_MARKET_DATA_SYNC_ENABLED:
+            scheduler.pause_job("research_market_data_sync")
         if not settings.NEWS_SYNC_ENABLED:
             scheduler.pause_job("news_sync")
             logger.info(f"⏸️ 新闻数据同步已添加但暂停: {settings.NEWS_SYNC_CRON}")

@@ -16,6 +16,13 @@ class DataSnapshotService:
         quotes = database["stock_daily_quotes"]
         financials = database["stock_financial_data"]
         basics = database["stock_basic_info"]
+        try:
+            sync_state = await database["research_market_data_sync_state"].find_one(
+                {"_id": "research_market_data"}, {"_id": 0}
+            )
+        except KeyError:
+            sync_state = None
+        sync_state = sync_state or {}
         latest_quote = await quotes.find({}, {"trade_date": 1, "_id": 0}).sort(
             "trade_date", -1
         ).limit(1).to_list(1)
@@ -56,6 +63,14 @@ class DataSnapshotService:
             "latest_financial_announcement_date": (
                 latest_financial[0].get("ann_date") if latest_financial else None
             ),
+            "last_successful_trade_date": sync_state.get("last_successful_trade_date"),
+            "last_validation_at": sync_state.get("last_validation_at"),
+            "validation_status": (
+                "failed" if sync_state.get("failure_summary")
+                else "passed" if sync_state.get("last_validation_at")
+                else "pending"
+            ),
+            "scheduler_job_id": "research_market_data_sync",
             "ready": not blocking_reasons,
             "blocking_reasons": blocking_reasons,
             "requirements": requirements,
@@ -171,11 +186,18 @@ class DataSnapshotService:
             operating_cashflow = self._as_float(
                 financial.get("n_cashflow_act", financial.get("operating_cashflow"))
             )
-            close_20_days_ago = self._as_positive_float(history[-21].get("close"))
-            close_60_days_ago = self._as_positive_float(history[-61].get("close"))
+            qfq_close = self._as_positive_float(
+                latest_quote.get("qfq_close", latest_quote.get("close"))
+            )
+            qfq_close_20_days_ago = self._as_positive_float(
+                history[-21].get("qfq_close", history[-21].get("close"))
+            )
+            qfq_close_60_days_ago = self._as_positive_float(
+                history[-61].get("qfq_close", history[-61].get("close"))
+            )
             if None in (
                 close, pe, pb, roe, net_income, operating_cashflow,
-                close_20_days_ago, close_60_days_ago,
+                qfq_close, qfq_close_20_days_ago, qfq_close_60_days_ago,
             ):
                 self._add_exclusion(exclusions, "missing_required_data")
                 continue
@@ -191,8 +213,8 @@ class DataSnapshotService:
                     "pb": pb,
                     "roe": roe,
                     "operating_cashflow_to_net_income": operating_cashflow / net_income,
-                    "return_20d": (close / close_20_days_ago - 1) * 100,
-                    "return_60d": (close / close_60_days_ago - 1) * 100,
+                    "return_20d": (qfq_close / qfq_close_20_days_ago - 1) * 100,
+                    "return_60d": (qfq_close / qfq_close_60_days_ago - 1) * 100,
                 }
             )
 

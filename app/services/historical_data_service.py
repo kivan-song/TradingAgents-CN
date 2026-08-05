@@ -336,6 +336,8 @@ class HistoricalDataService:
         document = {
             "symbol": symbol,
             "trade_date": row["trade_date"],
+            "data_source": "tushare",
+            "period": "daily",
             "adj_factor": factor,
             "validation": {"status": "pending"},
         }
@@ -345,6 +347,23 @@ class HistoricalDataService:
             document[f"qfq_{field}"] = raw_value * factor / latest_adj_factor
             document[field] = raw_value
         return document
+
+    async def save_research_daily_documents(self, documents: List[Dict[str, Any]]) -> int:
+        """Upsert research daily documents through the existing quote collection."""
+        if not documents:
+            return 0
+        from pymongo import UpdateOne
+
+        operations = [
+            UpdateOne(
+                {key: document[key] for key in ("symbol", "trade_date", "period", "data_source")},
+                {"$set": document},
+                upsert=True,
+            )
+            for document in documents
+        ]
+        result = await self.collection.bulk_write(operations, ordered=False)
+        return result.upserted_count + result.modified_count
     
     def _get_full_symbol(self, symbol: str, market: str) -> str:
         """生成完整股票代码"""

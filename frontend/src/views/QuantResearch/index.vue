@@ -44,6 +44,8 @@
                 <span>财务：{{ status?.financial_records_count ?? '-' }} 条</span>
                 <span>最新行情：{{ status?.latest_daily_quote_date || '-' }}</span>
                 <span>最新财报公告：{{ status?.latest_financial_announcement_date || '-' }}</span>
+                <span>研究数据最近成功日：{{ status?.last_successful_trade_date || '-' }}</span>
+                <span>最近校验：{{ status?.validation_status || '-' }}</span>
               </div>
             </template>
           </el-result>
@@ -63,38 +65,9 @@
       </el-col>
     </el-row>
 
-    <el-card class="sync-card" header="补齐研究行情与估值">
-      <p class="sync-description">
-        此处只补研究所需的历史日线与同期 PE/PB。请先执行第 1 步，待后台完成后再执行第 2 步；基础资料和财务指标仍需分别在同步中心处理。
-      </p>
-      <div class="sync-toolbar">
-        <el-date-picker
-          v-model="syncRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          value-format="YYYY-MM-DD"
-          :clearable="false"
-        />
-        <el-button type="primary" :loading="syncingQuotes" @click="startQuoteSync">
-          1. 同步历史日线（Tushare）
-        </el-button>
-        <el-button :loading="syncingValuations" :disabled="!syncRange?.length" @click="startValuationSync">
-          2. 回填同期 PE/PB（Tushare）
-        </el-button>
-      </div>
-      <div v-if="syncTasks.length" class="sync-task-list">
-        <el-card v-for="task in syncTasks" :key="task.id" shadow="never" class="sync-task">
-          <div class="sync-task-title">
-            <span>{{ taskKindLabel(task.kind) }}（{{ task.start_date }} 至 {{ task.end_date }}）</span>
-            <el-tag :type="taskStatusType(task.status)">{{ taskStatusLabel(task.status) }}</el-tag>
-          </div>
-          <el-progress :percentage="task.progress" :status="task.status === 'failed' ? 'exception' : task.status === 'completed' ? 'success' : undefined" />
-          <div class="sync-task-detail">{{ task.processed_count }} / {{ task.total_count }} · {{ task.message }}</div>
-          <el-text v-if="task.error" type="danger">{{ task.error }}</el-text>
-        </el-card>
-      </div>
+    <el-card class="sync-card" header="研究数据维护">
+      <p class="sync-description">历史日线、复权和同期 PE/PB 由定时任务统一维护；首次执行会初始化近 5 年数据。</p>
+      <el-button type="primary" @click="goToScheduler">查看定时任务与实时进度</el-button>
     </el-card>
 
     <el-card class="preview-card" header="候选股预览">
@@ -141,23 +114,17 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus, type ResearchSyncTask } from '@/api/quantResearch'
+import { ElMessage } from 'element-plus'
+import { quantResearchApi, type CandidatePreview, type QuantResearchDataStatus } from '@/api/quantResearch'
 
 const strategy = ref<Record<string, any> | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
 const preview = ref<CandidatePreview | null>(null)
 const signalDate = ref('')
-const syncRange = ref<string[]>([])
 const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
-const syncingQuotes = ref(false)
-const syncingValuations = ref(false)
-const syncTasks = ref<ResearchSyncTask[]>([])
-const streamControllers = new Map<string, AbortController>()
-const pollingTimers = new Map<string, number>()
 const router = useRouter()
 
 const requirementLabel = (id: string) => ({
@@ -167,105 +134,7 @@ const requirementLabel = (id: string) => ({
 }[id] || id)
 
 const goToSync = () => router.push('/settings/sync')
-
-const taskKindLabel = (kind: ResearchSyncTask['kind']) => kind === 'historical_quotes' ? '历史日线同步' : 'PE/PB 回填'
-const taskStatusLabel = (status: ResearchSyncTask['status']) => ({ queued: '等待中', running: '进行中', completed: '已完成', failed: '失败' }[status])
-const taskStatusType = (status: ResearchSyncTask['status']): 'info' | 'warning' | 'success' | 'danger' => ({ queued: 'info', running: 'warning', completed: 'success', failed: 'danger' } as const)[status]
-const isActiveTask = (task: ResearchSyncTask) => task.status === 'queued' || task.status === 'running'
-
-const applyTask = (task: ResearchSyncTask) => {
-  const index = syncTasks.value.findIndex(item => item.id === task.id)
-  if (index >= 0) syncTasks.value[index] = task
-  else syncTasks.value.unshift(task)
-  if (!isActiveTask(task)) {
-    streamControllers.get(task.id)?.abort()
-    streamControllers.delete(task.id)
-    const timer = pollingTimers.get(task.id)
-    if (timer) window.clearInterval(timer)
-    pollingTimers.delete(task.id)
-  }
-}
-
-const startPolling = (taskId: string) => {
-  if (pollingTimers.has(taskId)) return
-  const timer = window.setInterval(async () => {
-    try { applyTask((await quantResearchApi.getSyncTask(taskId)).data) } catch { /* request client shows errors */ }
-  }, 5000)
-  pollingTimers.set(taskId, timer)
-}
-
-const streamTask = async (taskId: string) => {
-  if (streamControllers.has(taskId)) return
-  const controller = new AbortController()
-  streamControllers.set(taskId, controller)
-  try {
-    const token = localStorage.getItem('auth-token') || ''
-    const response = await fetch(`/api/quant-research/sync-tasks/${taskId}/events`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
-    if (!response.ok || !response.body) throw new Error('实时连接不可用')
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const events = buffer.split('\n\n')
-      buffer = events.pop() || ''
-      events.forEach(event => {
-        const payload = event.split('\n').find(line => line.startsWith('data: '))?.slice(6)
-        if (payload) applyTask(JSON.parse(payload))
-      })
-    }
-  } catch (error) {
-    if (!controller.signal.aborted) startPolling(taskId)
-  } finally {
-    streamControllers.delete(taskId)
-  }
-}
-
-const selectedSyncRange = () => {
-  if (syncRange.value.length !== 2) {
-    ElMessage.warning('请先选择要同步的历史日期范围')
-    return null
-  }
-  return syncRange.value
-}
-
-const startQuoteSync = async () => {
-  const range = selectedSyncRange()
-  if (!range) return
-  await ElMessageBox.confirm(
-    `将通过 Tushare 同步 ${range[0]} 至 ${range[1]} 的全市场历史日线，任务可能需要较长时间。`,
-    '确认启动日线同步',
-    { type: 'warning' as const },
-  )
-  syncingQuotes.value = true
-  try {
-    const task = (await quantResearchApi.startHistoricalQuoteSync(range[0], range[1])).data
-    await streamTask(task.task_id)
-    ElMessage.success('历史日线同步已在后台启动；完成后再执行 PE/PB 回填')
-  } finally {
-    syncingQuotes.value = false
-  }
-}
-
-const startValuationSync = async () => {
-  const range = selectedSyncRange()
-  if (!range) return
-  await ElMessageBox.confirm(
-    `将通过 Tushare 回填 ${range[0]} 至 ${range[1]} 的 PE/PB；请确认对应日线已同步完成。`,
-    '确认启动估值回填',
-    { type: 'warning' as const },
-  )
-  syncingValuations.value = true
-  try {
-    const task = (await quantResearchApi.startHistoricalValuationSync(range[0], range[1])).data
-    await streamTask(task.task_id)
-    ElMessage.success('PE/PB 回填已在后台启动；稍后刷新数据就绪状态')
-  } finally {
-    syncingValuations.value = false
-  }
-}
+const goToScheduler = () => router.push('/settings/scheduler')
 
 const loadInitialData = async () => {
   loadingStrategy.value = true
@@ -278,8 +147,6 @@ const loadInitialData = async () => {
     strategy.value = strategyResponse.data
     status.value = statusResponse.data
     signalDate.value = statusResponse.data.latest_daily_quote_date || ''
-    syncTasks.value = (await quantResearchApi.getRecentSyncTasks()).data
-    syncTasks.value.filter(isActiveTask).forEach(task => streamTask(task.id))
   } finally {
     loadingStrategy.value = false
     loadingStatus.value = false
@@ -296,10 +163,6 @@ const loadPreview = async () => {
 }
 
 onMounted(loadInitialData)
-onBeforeUnmount(() => {
-  streamControllers.forEach(controller => controller.abort())
-  pollingTimers.forEach(timer => window.clearInterval(timer))
-})
 </script>
 
 <style scoped lang="scss">
@@ -315,11 +178,6 @@ onBeforeUnmount(() => {
 .sync-button { margin-top: 16px; }
 .sync-card { margin-top: 16px; }
 .sync-description { margin: 0 0 12px; color: var(--el-text-color-secondary); }
-.sync-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.sync-task-list { display: grid; gap: 8px; margin-top: 16px; }
-.sync-task { background: var(--el-fill-color-lighter); }
-.sync-task-title { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.sync-task-detail { margin-top: 8px; color: var(--el-text-color-secondary); font-size: 13px; }
 .preview-card { min-height: 360px; }
 .preview-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .preview-summary { margin-bottom: 16px; }

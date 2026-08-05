@@ -249,6 +249,8 @@ class Settings(BaseSettings):
     TUSHARE_FINANCIAL_SYNC_CRON: str = Field(default="0 3 * * 0")  # 周日凌晨3点
     TUSHARE_STATUS_CHECK_ENABLED: bool = Field(default=True)
     TUSHARE_STATUS_CHECK_CRON: str = Field(default="0 * * * *")  # 每小时
+    RESEARCH_MARKET_DATA_SYNC_ENABLED: bool = Field(default=True)
+    RESEARCH_MARKET_DATA_SYNC_CRON: str = Field(default="0 18 * * 1-5")
 
     # Tushare数据初始化配置
     TUSHARE_INIT_HISTORICAL_DAYS: int = Field(default=365, ge=1, le=3650, description="初始化历史数据天数")

@@ -662,6 +662,56 @@ class TushareProvider(BaseStockDataProvider):
     def merge_research_daily_data(daily: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
         """Join raw Tushare daily prices with their point-in-time adjustment factors."""
         return daily.merge(factors[["trade_date", "adj_factor"]], on="trade_date", how="inner")
+
+    async def get_research_daily_data(
+        self, symbol: str, start_date: str, end_date: str
+    ) -> Optional[pd.DataFrame]:
+        """Fetch unadjusted daily prices and adjustment factors for research storage."""
+        if not self.is_available():
+            return None
+        ts_code = self._normalize_ts_code(symbol)
+        start = self._format_date(start_date)
+        end = self._format_date(end_date)
+        daily = await asyncio.to_thread(
+            self.api.daily, ts_code=ts_code, start_date=start, end_date=end
+        )
+        factors = await asyncio.to_thread(
+            self.api.adj_factor, ts_code=ts_code, start_date=start, end_date=end
+        )
+        if daily is None or factors is None or daily.empty or factors.empty:
+            return None
+        return self.merge_research_daily_data(daily, factors)
+
+    async def get_latest_adj_factor(self, symbol: str) -> float:
+        """Return the latest known adjustment factor used as the qfq base."""
+        if not self.is_available():
+            raise RuntimeError("Tushare provider is unavailable")
+        factors = await asyncio.to_thread(
+            self.api.adj_factor, ts_code=self._normalize_ts_code(symbol)
+        )
+        if factors is None or factors.empty or "adj_factor" not in factors:
+            raise RuntimeError(f"Missing adjustment factor for {symbol}")
+        latest_factor = float(factors["adj_factor"].max())
+        if latest_factor <= 0:
+            raise RuntimeError(f"Invalid adjustment factor for {symbol}")
+        return latest_factor
+
+    async def get_open_trading_days(self, start_date: str, end_date: str) -> list[str]:
+        """Return SSE open dates in ISO format for a requested range."""
+        if not self.is_available():
+            return []
+        calendar = await asyncio.to_thread(
+            self.api.trade_cal,
+            exchange="SSE",
+            start_date=self._format_date(start_date),
+            end_date=self._format_date(end_date),
+        )
+        if calendar is None or calendar.empty:
+            return []
+        return [
+            f"{value[:4]}-{value[4:6]}-{value[6:]}"
+            for value in calendar.loc[calendar["is_open"] == 1, "cal_date"].astype(str)
+        ]
     
     async def find_latest_trade_date(self) -> Optional[str]:
         """查找最新交易日期"""

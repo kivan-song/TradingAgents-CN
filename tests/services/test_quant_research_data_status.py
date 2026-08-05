@@ -44,6 +44,10 @@ def test_data_status_reports_history_and_financial_readiness():
         "financial_records_count": 500,
         "latest_daily_quote_date": "2024-06-28",
         "latest_financial_announcement_date": "2024-06-20",
+        "last_successful_trade_date": None,
+        "last_validation_at": None,
+        "validation_status": "pending",
+        "scheduler_job_id": "research_market_data_sync",
         "ready": True,
         "blocking_reasons": [],
         "requirements": [
