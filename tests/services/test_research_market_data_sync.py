@@ -1,6 +1,7 @@
 from app.services.historical_data_service import HistoricalDataService
 from app.services.quant_research.research_market_data_sync_service import ResearchMarketDataSyncService
 import pytest
+import pandas as pd
 
 
 def test_research_daily_document_preserves_raw_prices_and_derives_qfq_prices():
@@ -57,3 +58,13 @@ async def test_save_state_upserts_the_system_watermark():
     assert captured["query"] == {"_id": "research_market_data"}
     assert captured["update"]["$set"]["last_successful_trade_date"] == "2026-08-04"
     assert captured["upsert"] is True
+
+
+def test_research_daily_frame_joins_raw_daily_prices_to_adjustment_factors():
+    from tradingagents.dataflows.providers.china.tushare import TushareProvider
+
+    daily = pd.DataFrame({"trade_date": ["20260804"], "open": [10], "high": [12], "low": [9], "close": [11]})
+    factors = pd.DataFrame({"trade_date": ["20260804"], "adj_factor": [2]})
+    frame = TushareProvider.merge_research_daily_data(daily, factors)
+    assert frame.loc[0, "close"] == 11
+    assert frame.loc[0, "adj_factor"] == 2

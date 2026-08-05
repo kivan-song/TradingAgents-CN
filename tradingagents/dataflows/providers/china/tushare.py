@@ -639,7 +639,7 @@ class TushareProvider(BaseStockDataProvider):
         """获取每日基础财务数据"""
         if not self.is_available():
             return None
-        
+
         try:
             date_str = trade_date.replace('-', '')
             df = await asyncio.to_thread(
@@ -657,6 +657,11 @@ class TushareProvider(BaseStockDataProvider):
         except Exception as e:
             self.logger.error(f"❌ 获取每日基础数据失败 trade_date={trade_date}: {e}")
             return None
+
+    @staticmethod
+    def merge_research_daily_data(daily: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
+        """Join raw Tushare daily prices with their point-in-time adjustment factors."""
+        return daily.merge(factors[["trade_date", "adj_factor"]], on="trade_date", how="inner")
     
     async def find_latest_trade_date(self) -> Optional[str]:
         """查找最新交易日期"""
