@@ -1,14 +1,20 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from app.services.quant_research.research_market_data_sync_service import ResearchMarketDataSyncService
 from app.services.scheduler_service import update_job_progress
 
 
-async def run_research_market_data_sync(*, service=None, latest_trading_day: str | None = None, progress_callback=None) -> dict:
+async def run_research_market_data_sync(*, service=None, latest_trading_day: str | None = None, progress_callback=None, now: datetime | None = None) -> dict:
     """Run one scheduled research data synchronization cycle."""
     service = service or ResearchMarketDataSyncService()
     if latest_trading_day is None:
-        from datetime import date
-
-        latest_trading_day = date.today().isoformat()
+        now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+        latest_trading_day = (
+            (now.date() - timedelta(days=1)).isoformat()
+            if now.hour < 18
+            else now.date().isoformat()
+        )
     trading_days = await service.pending_trading_days(latest_trading_day)
     if not trading_days:
         return {"status": "skipped"}

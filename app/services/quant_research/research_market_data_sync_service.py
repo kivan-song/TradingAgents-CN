@@ -63,7 +63,9 @@ class ResearchMarketDataSyncService:
                     trading_days[-1]
                 )
             return trading_days
-        return self.build_pending_dates(state["last_successful_trade_date"], [latest_trading_day])
+        return await self.provider.get_open_trading_days(
+            state["last_successful_trade_date"], latest_trading_day
+        )
 
     async def sync_day(self, trade_date: str) -> None:
         if self.sync_quotes_callback is None or self.sync_valuations_callback is None or self.validate_day_callback is None:

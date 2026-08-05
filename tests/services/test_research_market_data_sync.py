@@ -314,6 +314,24 @@ async def test_sync_service_uses_five_year_range_before_initialization():
 
 
 @pytest.mark.asyncio
+async def test_incremental_pending_days_come_only_from_the_trading_calendar():
+    class Provider:
+        async def get_open_trading_days(self, start, end):
+            assert (start, end) == ("2026-08-07", "2026-08-09")
+            return ["2026-08-07"]
+
+    class Collection:
+        async def find_one(self, _query):
+            return {"initialized": True, "last_successful_trade_date": "2026-08-07"}
+
+    service = ResearchMarketDataSyncService(
+        database={"research_market_data_sync_state": Collection()}, provider=Provider()
+    )
+
+    assert await service.pending_trading_days("2026-08-09") == ["2026-08-07"]
+
+
+@pytest.mark.asyncio
 async def test_initialization_preloads_latest_factor_for_qfq_batching():
     class Provider:
         async def get_open_trading_days(self, _start, _end):
