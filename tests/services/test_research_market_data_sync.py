@@ -156,6 +156,9 @@ def test_default_sync_state_is_uninitialized_and_has_no_watermark():
         "last_successful_trade_date": None,
         "last_validation_at": None,
         "failure_summary": None,
+        "initialization_start_date": None,
+        "initialization_target_date": None,
+        "initialization_next_end_date": None,
     }
 
 
@@ -306,11 +309,22 @@ async def test_sync_service_uses_five_year_range_before_initialization():
             return ["2026-08-03", "2026-08-04"]
 
     class Collection:
-        async def find_one(self, _query):
-            return None
+        state = None
 
-    service = ResearchMarketDataSyncService(database={"research_market_data_sync_state": Collection()}, provider=Provider())
-    assert await service.pending_trading_days("2026-08-04") == ["2026-08-03", "2026-08-04"]
+        async def find_one(self, _query):
+            return self.state
+
+        async def update_one(self, _query, update, upsert):
+            assert upsert is True
+            self.state = update["$set"]
+
+    collection = Collection()
+    service = ResearchMarketDataSyncService(database={"research_market_data_sync_state": collection}, provider=Provider())
+    assert await service.pending_trading_days("2026-08-04") == ["2026-08-04", "2026-08-03"]
+    assert collection.state["initialized"] is False
+    assert collection.state["initialization_start_date"] == "2021-08-04"
+    assert collection.state["initialization_target_date"] == "2026-08-04"
+    assert collection.state["initialization_next_end_date"] == "2026-08-04"
 
 
 @pytest.mark.asyncio
@@ -332,18 +346,19 @@ async def test_incremental_pending_days_come_only_from_the_trading_calendar():
 
 
 @pytest.mark.asyncio
-async def test_initialization_preloads_latest_factor_for_qfq_batching():
+async def test_initialization_does_not_preload_adjustment_factors():
     class Provider:
         async def get_open_trading_days(self, _start, _end):
             return ["2026-08-03", "2026-08-04"]
 
-        async def get_adj_factors_for_trade_date(self, trade_date):
-            assert trade_date == "2026-08-04"
-            return {"000001": 4.0}
-
     class Collection:
+        state = None
+
         async def find_one(self, _query):
-            return None
+            return self.state
+
+        async def update_one(self, _query, update, upsert):
+            self.state = update["$set"]
 
     service = ResearchMarketDataSyncService(
         database={"research_market_data_sync_state": Collection()}, provider=Provider()
@@ -351,7 +366,53 @@ async def test_initialization_preloads_latest_factor_for_qfq_batching():
 
     await service.pending_trading_days("2026-08-04")
 
+    assert service.latest_factor_by_symbol == {}
+
+
+@pytest.mark.asyncio
+async def test_interrupted_initialization_recovers_qfq_base_from_persisted_newest_day():
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def __aiter__(self):
+            async def iterator():
+                for row in self.rows:
+                    yield row
+            return iterator()
+
+    class Quotes:
+        def find(self, query, _projection):
+            assert query["trade_date"] == "2026-08-04"
+            return Cursor([{"symbol": "000001", "adj_factor": 4.0}])
+
+    class State:
+        async def find_one(self, _query):
+            return {"initialized": False, "initialization_target_date": "2026-08-04"}
+
+    service = ResearchMarketDataSyncService(
+        database={"research_market_data_sync_state": State(), "stock_daily_quotes": Quotes()}
+    )
+    frame = pd.DataFrame({"ts_code": ["000001.SZ"], "adj_factor": [2.0]})
+
+    await service.ensure_qfq_reference_factors("2026-08-03", frame)
+
     assert service.latest_factor_by_symbol == {"000001": 4.0}
+
+
+@pytest.mark.asyncio
+async def test_run_day_can_validate_without_advancing_incremental_watermark():
+    saved = []
+    service = ResearchMarketDataSyncService()
+    service.sync_quotes_for_day = lambda _day, _progress: _async_value(1)()
+    service.sync_valuations_for_day = lambda _day: _async_value(1)()
+    service.validate_day_callback = lambda _day: True
+    service.get_state = _async_value(ResearchMarketDataSyncService.default_state())
+    service.save_state = lambda state: saved.append(state) or _async_none()
+
+    await service.run_day("2026-08-04", advance_watermark=False)
+
+    assert saved == []
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,9 @@ class ResearchMarketDataSyncService:
             "last_successful_trade_date": None,
             "last_validation_at": None,
             "failure_summary": None,
+            "initialization_start_date": None,
+            "initialization_target_date": None,
+            "initialization_next_end_date": None,
         }
 
     async def get_state(self) -> dict:
@@ -56,16 +59,51 @@ class ResearchMarketDataSyncService:
 
             self.provider = get_tushare_provider()
         if not state["initialized"]:
-            start, end = self.initialization_range(latest_trading_day)
+            start = state.get("initialization_start_date")
+            end = state.get("initialization_next_end_date")
+            if start and end is None:
+                return []
+            if not start:
+                start, target = self.initialization_range(latest_trading_day)
+                end = target
+                state = {
+                    **state,
+                    "initialized": False,
+                    "initialization_start_date": start,
+                    "initialization_target_date": target,
+                    "initialization_next_end_date": end,
+                    "failure_summary": None,
+                }
+                await self.save_state(state)
             trading_days = await self.provider.get_open_trading_days(start, end)
-            if trading_days and hasattr(self.provider, "get_adj_factors_for_trade_date"):
-                self.latest_factor_by_symbol = await self.provider.get_adj_factors_for_trade_date(
-                    trading_days[-1]
-                )
-            return trading_days
+            return list(reversed(trading_days))
         return await self.provider.get_open_trading_days(
             state["last_successful_trade_date"], latest_trading_day
         )
+
+    async def advance_initialization_cursor(self, next_end_date: str | None) -> None:
+        """Record the next oldest date only after the current date is fully valid."""
+        state = await self.get_state()
+        await self.save_state({
+            **state,
+            "initialized": False,
+            "initialization_next_end_date": next_end_date,
+            "failure_summary": None,
+        })
+
+    async def complete_initialization(self) -> None:
+        """Atomically turn a completed full-history load into incremental mode."""
+        state = await self.get_state()
+        await self.save_state({
+            **state,
+            "initialized": True,
+            "last_successful_trade_date": state.get("initialization_target_date"),
+            "last_validation_at": datetime.now(timezone.utc).isoformat(),
+            "failure_summary": None,
+            "initialization_start_date": None,
+            "initialization_target_date": None,
+            "initialization_next_end_date": None,
+        })
 
     async def sync_day(self, trade_date: str) -> None:
         if self.sync_quotes_callback is None or self.sync_valuations_callback is None or self.validate_day_callback is None:
@@ -116,6 +154,43 @@ class ResearchMarketDataSyncService:
         )
         return [str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6) async for row in cursor if row.get("code") or row.get("symbol")]
 
+    async def load_qfq_reference_factors(self, reference_trade_date: str) -> dict[str, float]:
+        """Recover the newest-day factors after an interrupted full initialization."""
+        database = self.database
+        if database is None:
+            from app.core.database import get_mongo_db
+
+            database = get_mongo_db()
+        cursor = database["stock_daily_quotes"].find(
+            {
+                "trade_date": reference_trade_date,
+                "period": "daily",
+                "data_source": "tushare",
+            },
+            {"_id": 0, "symbol": 1, "adj_factor": 1},
+        )
+        return {
+            str(row["symbol"]).split(".")[0].zfill(6): float(row["adj_factor"])
+            async for row in cursor
+            if row.get("symbol") and row.get("adj_factor") is not None
+        }
+
+    async def ensure_qfq_reference_factors(self, trade_date: str, frame) -> None:
+        if self.latest_factor_by_symbol:
+            return
+        state = await self.get_state()
+        reference_date = state.get("initialization_target_date")
+        if reference_date and reference_date != trade_date:
+            self.latest_factor_by_symbol = await self.load_qfq_reference_factors(reference_date)
+        if not self.latest_factor_by_symbol:
+            # The newest full-market response seeds the qfq reference without a
+            # third-party request. This also supports a one-day incremental run.
+            self.latest_factor_by_symbol = {
+                str(row.get("symbol") or row.get("ts_code") or "").split(".")[0].zfill(6): float(row["adj_factor"])
+                for row in frame.to_dict("records")
+                if row.get("adj_factor") is not None
+            }
+
     async def sync_quotes_for_day(self, trade_date: str, progress_callback=None) -> int:
         if self.provider is None:
             from tradingagents.dataflows.providers.china.tushare import get_tushare_provider
@@ -129,6 +204,7 @@ class ResearchMarketDataSyncService:
             frame = await self.provider.get_research_daily_data_for_trade_date(trade_date)
             if frame is None or frame.empty:
                 return 0
+            await self.ensure_qfq_reference_factors(trade_date, frame)
             active_symbols = set(await self.active_a_share_symbols())
             from app.services.historical_data_service import HistoricalDataService
 
@@ -167,20 +243,21 @@ class ResearchMarketDataSyncService:
         result = await self.valuation_service.sync(trade_date, trade_date)
         return result.get("updated_quotes", 0)
 
-    async def run_day(self, trade_date: str, progress_callback=None) -> dict:
+    async def run_day(self, trade_date: str, progress_callback=None, advance_watermark: bool = True) -> dict:
         quotes = await self.sync_quotes_for_day(trade_date, progress_callback)
         valuations = await self.sync_valuations_for_day(trade_date)
         validation = await self.validate_trade_date(trade_date)
         if not validation["valid"]:
             raise RuntimeError(f"Research data validation failed for {trade_date}")
-        state = await self.get_state()
-        await self.save_state({
-            **state,
-            "initialized": True,
-            "last_successful_trade_date": trade_date,
-            "last_validation_at": validation["checked_at"],
-            "failure_summary": None,
-        })
+        if advance_watermark:
+            state = await self.get_state()
+            await self.save_state({
+                **state,
+                "initialized": True,
+                "last_successful_trade_date": trade_date,
+                "last_validation_at": validation["checked_at"],
+                "failure_summary": None,
+            })
         return {"quotes": quotes, "valuations": valuations, "validation": validation}
 
     async def validate_trade_date(self, trade_date: str) -> dict:
