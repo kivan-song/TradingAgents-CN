@@ -335,7 +335,7 @@ class HistoricalDataService:
             raise ValueError("adj_factor must be positive")
         document = {
             "symbol": symbol,
-            "trade_date": row["trade_date"],
+            "trade_date": HistoricalDataService._normalize_research_trade_date(row["trade_date"]),
             "data_source": "tushare",
             "period": "daily",
             "adj_factor": factor,
@@ -347,6 +347,13 @@ class HistoricalDataService:
             document[f"qfq_{field}"] = raw_value * factor / latest_adj_factor
             document[field] = raw_value
         return document
+
+    @staticmethod
+    def _normalize_research_trade_date(value) -> str:
+        trade_date = str(value)
+        if len(trade_date) == 8 and trade_date.isdigit():
+            return f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}"
+        return trade_date
 
     async def save_research_daily_documents(self, documents: List[Dict[str, Any]]) -> int:
         """Upsert research daily documents through the existing quote collection."""

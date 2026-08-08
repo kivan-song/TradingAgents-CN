@@ -25,6 +25,14 @@ def test_research_daily_document_marks_tushare_daily_source_and_period():
     assert document["period"] == "daily"
 
 
+def test_research_daily_document_normalizes_tushare_compact_trade_date():
+    document = HistoricalDataService.build_research_daily_document(
+        "000001", {"trade_date": "20210809", "open": 10, "high": 12, "low": 9, "close": 11, "adj_factor": 2}, 2,
+    )
+
+    assert document["trade_date"] == "2021-08-09"
+
+
 @pytest.mark.asyncio
 async def test_save_research_daily_documents_uses_upsert_operations():
     class Collection:
