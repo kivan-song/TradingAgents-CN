@@ -2,6 +2,7 @@ from app.services.historical_data_service import HistoricalDataService
 from app.services.quant_research.research_market_data_sync_service import ResearchMarketDataSyncService
 import pytest
 import pandas as pd
+import app.services.historical_data_service as historical_data_module
 
 
 def test_research_daily_document_preserves_raw_prices_and_derives_qfq_prices():
@@ -31,6 +32,27 @@ def test_research_daily_document_normalizes_tushare_compact_trade_date():
     )
 
     assert document["trade_date"] == "2021-08-09"
+
+
+@pytest.mark.asyncio
+async def test_historical_service_uses_the_configured_research_database(monkeypatch):
+    class Collection:
+        async def create_index(self, *_args, **_kwargs):
+            return None
+
+    class Database:
+        stock_daily_quotes = Collection()
+
+    def wrong_database():
+        raise AssertionError("legacy database alias must not be used")
+
+    monkeypatch.setattr(historical_data_module, "get_database", wrong_database, raising=False)
+    monkeypatch.setattr(historical_data_module, "get_mongo_db", lambda: Database(), raising=False)
+    service = HistoricalDataService()
+
+    await service.initialize()
+
+    assert isinstance(service.db, Database)
 
 
 @pytest.mark.asyncio
