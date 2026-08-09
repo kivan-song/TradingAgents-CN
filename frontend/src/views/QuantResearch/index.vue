@@ -164,6 +164,21 @@
       </template>
     </el-card>
 
+    <el-card class="backtest-card" header="真实价格回测">
+      <el-alert title="成交使用下一交易日原始开盘价，净值使用原始收盘价；结果不含公司行动调整。" type="warning" :closable="false" show-icon />
+      <el-button class="backtest-button" type="primary" :disabled="!currentRun || !['succeeded', 'partial_success'].includes(currentRun.status)" :loading="runningBacktest" @click="createBacktest">运行回测</el-button>
+      <el-descriptions v-if="backtestResult" :column="4" border class="run-details">
+        <el-descriptions-item label="累计收益">{{ formatPercent(backtestResult.metrics.cumulative_return) }}</el-descriptions-item>
+        <el-descriptions-item label="年化收益">{{ formatPercent(backtestResult.metrics.annualized_return) }}</el-descriptions-item>
+        <el-descriptions-item label="最大回撤">{{ formatPercent(backtestResult.metrics.max_drawdown) }}</el-descriptions-item>
+        <el-descriptions-item label="夏普">{{ backtestResult.metrics.sharpe_ratio.toFixed(2) }}</el-descriptions-item>
+        <el-descriptions-item label="年化波动">{{ formatPercent(backtestResult.metrics.annualized_volatility) }}</el-descriptions-item>
+        <el-descriptions-item label="换手">{{ formatPercent(backtestResult.metrics.turnover) }}</el-descriptions-item>
+        <el-descriptions-item label="交易成本">¥{{ backtestResult.metrics.transaction_cost.toFixed(2) }}</el-descriptions-item>
+        <el-descriptions-item label="成交笔数">{{ backtestResult.metrics.fill_count }}</el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
     <el-card class="snapshot-card" header="候选股快照">
       <div class="preview-toolbar">
         <span>已构建信号日</span>
@@ -227,6 +242,7 @@ import { ElMessage, type TagProps } from 'element-plus'
 import {
   quantResearchApi,
   type FactorSnapshotResult,
+  type BacktestResult,
   type QuantResearchDataStatus,
   type ResearchRunDetail,
   type ResearchRunRequest,
@@ -243,9 +259,11 @@ const selectedRunId = ref('')
 const snapshotDates = ref<string[]>([])
 const signalDate = ref('')
 const snapshotResult = ref<FactorSnapshotResult | null>(null)
+const backtestResult = ref<BacktestResult | null>(null)
 const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
 const submittingRun = ref(false)
+const runningBacktest = ref(false)
 const runForm = ref<ResearchRunRequest>({
   start_date: '',
   end_date: '',
@@ -402,6 +420,17 @@ const createRun = async () => {
     submittingRun.value = false
   }
 }
+const createBacktest = async () => {
+  if (!currentRun.value) return
+  runningBacktest.value = true
+  try {
+    backtestResult.value = (await quantResearchApi.createBacktest(currentRun.value.run_id)).data
+    ElMessage.success('回测完成')
+  } finally {
+    runningBacktest.value = false
+  }
+}
+const formatPercent = (value: number) => `${(value * 100).toFixed(2)}%`
 const resumeRun = async () => {
   if (!currentRun.value) return
   const response = await quantResearchApi.resumeResearchRun(currentRun.value.run_id)
@@ -511,9 +540,11 @@ onBeforeUnmount(stopPolling)
   margin-top: 16px;
 }
 .run-card,
-.snapshot-card {
+.snapshot-card,
+.backtest-card {
   min-height: 160px;
 }
+.backtest-button { margin-top: 16px; }
 .run-selector {
   min-width: 250px;
 }

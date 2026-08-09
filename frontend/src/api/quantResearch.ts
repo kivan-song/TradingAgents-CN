@@ -85,6 +85,23 @@ export interface FactorSnapshotResult {
   candidates: FactorSnapshot[]
 }
 
+export interface BacktestResult {
+  backtest_id: string
+  strategy_version: string
+  warning: string
+  corporate_action_mode: string
+  metrics: {
+    cumulative_return: number
+    annualized_return: number
+    max_drawdown: number
+    annualized_volatility: number
+    sharpe_ratio: number
+    turnover: number
+    transaction_cost: number
+    fill_count: number
+  }
+}
+
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<Record<string, unknown>>('/api/quant-research/strategy'),
   getDataStatus: () => ApiClient.get<QuantResearchDataStatus>('/api/quant-research/data-status'),
@@ -99,6 +116,10 @@ export const quantResearchApi = {
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/resume`),
   cancelResearchRun: (runId: string) =>
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/cancel`),
+  createBacktest: (researchRunId: string) =>
+    ApiClient.post<BacktestResult>('/api/quant-research/backtests', { research_run_id: researchRunId }, { showLoading: true }),
+  getBacktest: (backtestId: string) =>
+    ApiClient.get<BacktestResult>(`/api/quant-research/backtests/${backtestId}`),
   getSnapshotDates: (strategyVersion: string, dataVersion: string) =>
     ApiClient.get<{ signal_dates: string[] }>('/api/quant-research/snapshot-dates', {
       strategy_version: strategyVersion,

@@ -1,9 +1,158 @@
 from datetime import date
+from math import sqrt
+from statistics import pstdev
 from typing import Iterable
 
 from app.models.quant_research import RebalanceFrequency
 
 class BacktestService:
+    def run(
+        self,
+        trading_days: Iterable[date],
+        rebalance_targets: dict[date, list[str]],
+        prices_by_date: dict[date, dict[str, dict]],
+        initial_cash: float,
+        cost_rules: dict[str, float],
+    ) -> dict:
+        """以原始开盘价成交、原始收盘价估值的确定性回测闭环。"""
+        sessions = sorted(set(trading_days))
+        if initial_cash <= 0:
+            raise ValueError("initial_cash must be positive")
+
+        execution_targets: dict[date, list[str]] = {}
+        for signal_date, targets in rebalance_targets.items():
+            execution_date = self.next_execution_date(signal_date, sessions)
+            if execution_date is not None:
+                execution_targets[execution_date] = list(targets)
+
+        cash = float(initial_cash)
+        positions: dict[str, int] = {}
+        fills: list[dict] = []
+        rejections: list[dict] = []
+        equity_curve: list[dict] = []
+
+        for session in sessions:
+            daily_prices = prices_by_date.get(session, {})
+            targets = execution_targets.get(session)
+            if targets is not None:
+                execution_codes = sorted(set(positions) | set(targets))
+                execution_prices = {
+                    code: self._required_raw_price(daily_prices, code, "raw_open")
+                    for code in execution_codes
+                }
+                portfolio_value = cash + sum(
+                    quantity * execution_prices[code]
+                    for code, quantity in positions.items()
+                )
+                orders = self.build_rebalance_orders(
+                    positions, targets, execution_prices, portfolio_value
+                )
+                execution_result = self.execute_orders(
+                    cash, positions, orders, cost_rules
+                )
+                cash = execution_result["cash"]
+                positions = execution_result["positions"]
+                fills.extend(
+                    [{**fill, "execution_date": session} for fill in execution_result["fills"]]
+                )
+                rejections.extend(
+                    [
+                        {**rejection, "execution_date": session}
+                        for rejection in execution_result["rejections"]
+                    ]
+                )
+
+            if positions:
+                close_value = sum(
+                    quantity * self._required_raw_price(daily_prices, code, "raw_close")
+                    for code, quantity in positions.items()
+                )
+                equity_curve.append(
+                    {"trade_date": session, "equity": round(cash + close_value, 2)}
+                )
+
+        return {
+            "cash": round(cash, 2),
+            "positions": positions,
+            "fills": fills,
+            "rejections": rejections,
+            "equity_curve": equity_curve,
+            "metrics": self._build_metrics(initial_cash, equity_curve, fills),
+        }
+
+    @staticmethod
+    def _build_metrics(
+        initial_cash: float, equity_curve: list[dict], fills: list[dict]
+    ) -> dict:
+        final_equity = equity_curve[-1]["equity"] if equity_curve else initial_cash
+        cumulative_return = final_equity / initial_cash - 1
+        equities = [initial_cash, *[item["equity"] for item in equity_curve]]
+        daily_returns = [
+            equities[index] / equities[index - 1] - 1
+            for index in range(1, len(equities))
+            if equities[index - 1] > 0
+        ]
+        peak = initial_cash
+        max_drawdown = 0.0
+        for equity in equities:
+            peak = max(peak, equity)
+            max_drawdown = min(max_drawdown, equity / peak - 1)
+        annualized_volatility = (
+            pstdev(daily_returns) * sqrt(252) if len(daily_returns) > 1 else 0.0
+        )
+        mean_daily_return = (
+            sum(daily_returns) / len(daily_returns) if daily_returns else 0.0
+        )
+        sharpe = (
+            mean_daily_return / pstdev(daily_returns) * sqrt(252)
+            if len(daily_returns) > 1 and pstdev(daily_returns) > 0
+            else 0.0
+        )
+        monthly_last_equity: dict[str, float] = {}
+        for point in equity_curve:
+            monthly_last_equity[point["trade_date"].strftime("%Y-%m")] = point["equity"]
+        monthly_returns = []
+        previous_equity = initial_cash
+        for month, equity in sorted(monthly_last_equity.items()):
+            monthly_returns.append({"month": month, "return": equity / previous_equity - 1})
+            previous_equity = equity
+        annualized_return = (
+            (1 + cumulative_return) ** (252 / len(daily_returns)) - 1
+            if daily_returns and cumulative_return > -1
+            else 0.0
+        )
+        total_notional = sum(fill["quantity"] * fill["price"] for fill in fills)
+        return {
+            "cumulative_return": round(cumulative_return, 8),
+            "annualized_return": round(annualized_return, 8),
+            "max_drawdown": round(max_drawdown, 8),
+            "annualized_volatility": round(annualized_volatility, 8),
+            "sharpe_ratio": round(sharpe, 8),
+            "monthly_returns": monthly_returns,
+            "monthly_win_rate": round(
+                sum(item["return"] > 0 for item in monthly_returns)
+                / len(monthly_returns),
+                8,
+            ) if monthly_returns else 0.0,
+            "worst_five_months": sorted(monthly_returns, key=lambda item: item["return"])[:5],
+            "turnover": round(total_notional / initial_cash, 8),
+            "transaction_cost": round(sum(fill["cost"] for fill in fills), 2),
+            "fill_count": len(fills),
+        }
+
+    @staticmethod
+    def _required_raw_price(
+        daily_prices: dict[str, dict], code: str, field: str
+    ) -> float:
+        value = daily_prices.get(code, {}).get(field)
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            price = 0.0
+        if price <= 0:
+            raise ValueError(f"missing_or_invalid_{field}:{code}")
+        return price
+
     @staticmethod
     def next_execution_date(signal_date: date, trading_days: Iterable[date]) -> date | None:
         return next((day for day in trading_days if day > signal_date), None)

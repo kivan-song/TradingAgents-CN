@@ -371,6 +371,12 @@ async def create_database_indexes(db):
         await research_runs.create_index([("status", 1), ("updated_at", -1)])
 
         factor_snapshots = db["quant_research_factor_snapshots"]
+        drop_index = getattr(factor_snapshots, "drop_index", None)
+        if drop_index is not None:
+            try:
+                await drop_index("strategy_version_1_data_version_1_signal_trade_date_1_symbol_1")
+            except Exception:
+                pass
         await factor_snapshots.create_index(
             [
                 ("strategy_version", 1),
@@ -378,7 +384,6 @@ async def create_database_indexes(db):
                 ("signal_trade_date", 1),
                 ("symbol", 1),
             ],
-            unique=True,
         )
         await factor_snapshots.create_index(
             [
@@ -388,6 +393,15 @@ async def create_database_indexes(db):
                 ("rank", 1),
             ]
         )
+        await factor_snapshots.create_index(
+            [("experiment_id", 1), ("signal_trade_date", 1), ("symbol", 1)],
+            unique=True,
+            name="experiment_signal_symbol_unique",
+        )
+
+        backtests = db["quant_research_backtests"]
+        await backtests.create_index([("backtest_id", 1)], unique=True)
+        await backtests.create_index([("experiment_id", 1)])
 
         # market_quotes 的索引
         market_quotes = db["market_quotes"]

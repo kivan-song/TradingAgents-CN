@@ -3,24 +3,14 @@ from typing import Any, Iterable
 
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
 from app.services.quant_research.factor_service import FactorService
+from app.services.quant_research.strategy_registry import StrategyRegistry
 from app.services.quant_research.universe_service import UniverseService
 
 
 class ResearchService:
     @staticmethod
     def get_default_strategy() -> dict:
-        return {
-            "id": "a_share_quality_value_momentum_v1",
-            "name": "A股质量-估值-动量多因子",
-            "top_n": 30,
-            "initial_cash": 100_000,
-            "frequencies": ["weekly", "monthly"],
-            "factors": {
-                "quality": ["roe", "operating_cashflow_to_net_income"],
-                "value": ["pe", "pb"],
-                "momentum": ["return_20d", "return_60d"],
-            },
-        }
+        return StrategyRegistry().get("a_share_quality_value_momentum_v1")
 
     async def preview_candidates(self, signal_date: date) -> dict:
         securities, snapshot_exclusions = await DataSnapshotService().load_snapshot(
@@ -41,9 +31,12 @@ class ResearchService:
         }
 
     @staticmethod
-    def score_snapshot(securities: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    def score_snapshot(
+        securities: Iterable[dict[str, Any]],
+        strategy_id: str = "a_share_quality_value_momentum_v1",
+    ) -> list[dict[str, Any]]:
         """Score the complete eligible universe for a point-in-time snapshot."""
-        ranked = FactorService().score(securities)
+        ranked = FactorService().score(securities, strategy_id=strategy_id)
         return [
             {**security, "rank": rank, "universe_mode": "transitional"}
             for rank, security in enumerate(ranked, start=1)

@@ -1,0 +1,126 @@
+"""将不可变因子快照和原始行情串成可查询的回测结果。"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+from app.services.quant_research.backtest_service import BacktestService
+from app.services.quant_research.experiment_service import ExperimentService
+
+
+class BacktestRunService:
+    collection_name = "quant_research_backtests"
+    cost_rules = {"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005}
+
+    def __init__(self, database: Any):
+        self.database = database
+        self.backtests = database[self.collection_name]
+        self.runs = database["quant_research_runs"]
+        self.snapshots = database["quant_research_factor_snapshots"]
+        self.quotes = database["stock_daily_quotes"]
+
+    async def run(self, research_run_id: str) -> dict:
+        research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
+        if research_run is None:
+            raise KeyError("research_run_not_found")
+        if not research_run.get("experiment_id"):
+            raise ValueError("experiment_id_missing")
+        plans = research_run.get("plans", [])
+        if not plans:
+            raise ValueError("rebalance_plan_missing")
+        experiment = {
+            "experiment_id": research_run["experiment_id"],
+            "definition_hash": research_run.get("definition_hash"),
+            "definition": {
+                "strategy_id": research_run["strategy_version"],
+                "start_date": research_run["start_date"],
+                "end_date": research_run["end_date"],
+                "frequency": research_run["frequency"],
+                "top_n": 30,
+                "universe_mode": research_run.get("universe_mode", "transitional"),
+                "execution_rules_version": research_run.get("execution_rules_version", "raw_open_close_v1"),
+                "data_version": research_run["data_version"],
+            },
+        }
+        if not experiment["definition_hash"]:
+            raise ValueError("experiment_definition_missing")
+        rebalance_targets = await self._load_targets(experiment["experiment_id"], plans)
+        trading_days, prices_by_date, data_version = await self._load_market_data(
+            research_run["start_date"], self._as_date(research_run["end_date"]) + timedelta(days=31)
+        )
+        if data_version["status"] != "verified":
+            raise ValueError("data_version_unverified")
+        result = BacktestService().run(
+            trading_days, rebalance_targets, prices_by_date, 100_000.0, self.cost_rules
+        )
+        document = {
+            "backtest_id": f"{experiment['experiment_id']}:raw_open_close_v1",
+            "experiment_id": experiment["experiment_id"],
+            "definition_hash": experiment["definition_hash"],
+            "definition": experiment["definition"],
+            "research_run_id": research_run_id,
+            "strategy_version": research_run["strategy_version"],
+            "data_version": research_run["data_version"],
+            "market_data_version": data_version,
+            "corporate_action_mode": "unadjusted_raw_price",
+            "warning": "不含公司行动调整",
+            "execution_rules_version": "raw_open_close_v1",
+            **result,
+        }
+        await self.backtests.update_one(
+            {"backtest_id": document["backtest_id"]}, {"$setOnInsert": document}, upsert=True
+        )
+        persisted = await self.backtests.find_one({"backtest_id": document["backtest_id"]}, {"_id": 0})
+        return dict(persisted)
+
+    async def get(self, backtest_id: str) -> dict | None:
+        document = await self.backtests.find_one({"backtest_id": backtest_id}, {"_id": 0})
+        return dict(document) if document else None
+
+    async def compare(self, backtest_ids: list[str]) -> list[dict]:
+        if len(backtest_ids) < 2:
+            raise ValueError("at_least_two_backtests_required")
+        documents = await self.backtests.find({"backtest_id": {"$in": backtest_ids}}, {"_id": 0}).to_list(None)
+        if len(documents) != len(set(backtest_ids)):
+            raise KeyError("backtest_not_found")
+        ExperimentService().assert_comparable(documents[0], documents[1])
+        if any(
+            item.get("market_data_version") != documents[0].get("market_data_version")
+            for item in documents[1:]
+        ):
+            raise ValueError("experiments_not_comparable:market_data_version")
+        return sorted(documents, key=lambda item: item["backtest_id"])
+
+    async def _load_targets(self, experiment_id: str, plans: list[dict]) -> dict[date, list[str]]:
+        targets: dict[date, list[str]] = {}
+        for plan in plans:
+            signal_date = self._as_date(plan["signal_date"])
+            rows = await self.snapshots.find(
+                {"experiment_id": experiment_id, "signal_trade_date": signal_date.isoformat()}, {"_id": 0, "symbol": 1, "rank": 1}
+            ).sort("rank", 1).to_list(30)
+            targets[signal_date] = [str(row["symbol"]).split(".")[0].zfill(6) for row in rows]
+        return targets
+
+    async def _load_market_data(self, start_date: Any, end_date: Any) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
+        rows = await self.quotes.find(
+            {"period": "daily", "data_source": "tushare", "trade_date": {"$gte": str(start_date), "$lte": str(end_date)}},
+            {"_id": 0, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "updated_at": 1},
+        ).to_list(None)
+        if not rows or any(not row.get("updated_at") for row in rows):
+            return [], {}, {"status": "unverified"}
+        prices: dict[date, dict[str, dict]] = {}
+        latest_updated = ""
+        for row in rows:
+            trade_date = self._as_date(row["trade_date"])
+            code = str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6)
+            prices.setdefault(trade_date, {})[code] = row
+            latest_updated = max(latest_updated, str(row["updated_at"]))
+        return sorted(prices), prices, {
+            "status": "verified", "source": "tushare", "covered_start": str(start_date),
+            "covered_end": str(end_date), "maximum_updated_at": latest_updated,
+        }
+
+    @staticmethod
+    def _as_date(value: Any) -> date:
+        return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])

@@ -1,6 +1,8 @@
 import asyncio
 from datetime import date
 
+import pytest
+
 from app.services.quant_research.snapshot_repository import SnapshotRepository
 
 
@@ -21,7 +23,7 @@ class FakeCollection:
 
     async def insert_one(self, document):
         self.documents.append(dict(document))
-        return FakeResult(upserted_id=document["run_id"])
+        return FakeResult(upserted_id=document.get("run_id", "inserted"))
 
     async def update_one(self, query, update, upsert=False):
         for document in self.documents:
@@ -99,6 +101,31 @@ def test_snapshots_keep_same_symbol_isolated_by_data_version():
         assert await repository.get_ranked_snapshot(
             "strategy-v1", "data-v2", date(2024, 1, 31)
         ) == [{**common, "data_version": "data-v2", "research_source": "tushare"}]
+
+    asyncio.run(scenario())
+
+
+def test_experiment_snapshot_insert_never_overwrites_an_existing_snapshot():
+    async def scenario():
+        database = FakeDatabase()
+        repository = SnapshotRepository(database)
+        snapshot = {
+            "experiment_id": "experiment-1",
+            "strategy_version": "strategy-v1",
+            "data_version": "data-v1",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "symbol": "600000.SH",
+            "universe_mode": "all_a_share",
+            "rank": 1,
+            "factor_scores": {"quality": 0.8},
+        }
+
+        await repository.insert_experiment_snapshots([snapshot])
+        with pytest.raises(ValueError, match="immutable_snapshot_exists"):
+            await repository.insert_experiment_snapshots([{**snapshot, "rank": 2}])
+
+        assert database["quant_research_factor_snapshots"].documents[0]["rank"] == 1
 
     asyncio.run(scenario())
 
@@ -216,7 +243,12 @@ def test_database_creates_versioned_snapshot_and_run_indexes():
             ("data_version", 1),
             ("signal_trade_date", 1),
             ("symbol", 1),
-        ], {"unique": True}) in snapshot_indexes
+        ], {}) in snapshot_indexes
+        assert ([
+            ("experiment_id", 1),
+            ("signal_trade_date", 1),
+            ("symbol", 1),
+        ], {"unique": True, "name": "experiment_signal_symbol_unique"}) in snapshot_indexes
         assert ([
             ("strategy_version", 1),
             ("data_version", 1),

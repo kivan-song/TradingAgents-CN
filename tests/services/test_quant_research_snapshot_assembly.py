@@ -28,12 +28,18 @@ def test_snapshot_assembly_uses_only_announced_financials_and_calculates_momentu
     )
 
     assert exclusions == {}
-    assert securities[0] | {"return_20d": 0, "return_60d": 0} == {
+    assert {
+        key: value
+        for key, value in securities[0].items()
+        if key not in {"robust_trend_return", "return_10d", "ma20_deviation", "volatility_60d"}
+    } | {"return_20d": 0, "return_60d": 0} == {
         "code": "600000", "name": "浦发银行", "list_date": "1999-11-10",
         "suspended": False, "close": 61.0, "pe": 10.0, "pb": 1.2,
         "roe": 8.0, "operating_cashflow_to_net_income": 2.0,
         "return_20d": 0, "return_60d": 0,
     }
+    assert securities[0]["robust_trend_return"] == pytest.approx(5000.0)
+    assert securities[0]["return_10d"] == pytest.approx((61 / 51 - 1) * 100)
     assert securities[0]["return_20d"] == pytest.approx((61 / 41 - 1) * 100)
     assert securities[0]["return_60d"] == pytest.approx((61 / 1 - 1) * 100)
 

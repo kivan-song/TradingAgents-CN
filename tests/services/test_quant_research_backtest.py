@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from app.models.quant_research import RebalanceFrequency
 from app.services.quant_research.backtest_service import BacktestService
 
@@ -64,3 +66,59 @@ def test_order_execution_sells_first_and_rejects_buy_without_cash_after_costs():
     assert result["cash"] == 9_790.1
     assert result["fills"] == [{"side": "sell", "code": "600000", "quantity": 1_000, "price": 9.8, "cost": 9.9}]
     assert result["rejections"] == [{"code": "000001", "reason": "insufficient_cash"}]
+
+
+def test_backtest_executes_at_raw_open_and_values_at_raw_close_without_using_qfq_prices():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets={date(2024, 1, 2): ["000001"]},
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {
+                    "raw_open": 10.0,
+                    "raw_close": 11.0,
+                    "qfq_open": 100.0,
+                    "qfq_close": 110.0,
+                }
+            },
+            date(2024, 1, 4): {
+                "000001": {
+                    "raw_open": 11.0,
+                    "raw_close": 12.0,
+                    "qfq_open": 1.1,
+                    "qfq_close": 1.2,
+                }
+            },
+        },
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["fills"] == [
+        {
+            "side": "buy",
+            "code": "000001",
+            "quantity": 1_000,
+            "price": 10.0,
+            "cost": 0.0,
+            "execution_date": date(2024, 1, 3),
+        }
+    ]
+    assert result["equity_curve"] == [
+        {"trade_date": date(2024, 1, 3), "equity": 11_000.0},
+        {"trade_date": date(2024, 1, 4), "equity": 12_000.0},
+    ]
+    assert result["metrics"]["cumulative_return"] == 0.2
+    assert result["metrics"]["turnover"] == 1.0
+    assert result["metrics"]["transaction_cost"] == 0.0
+
+
+def test_backtest_rejects_missing_raw_execution_or_valuation_price():
+    with pytest.raises(ValueError, match="missing_or_invalid_raw_open:000001"):
+        BacktestService().run(
+            trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+            rebalance_targets={date(2024, 1, 2): ["000001"]},
+            prices_by_date={date(2024, 1, 3): {"000001": {"qfq_open": 10.0}}},
+            initial_cash=10_000.0,
+            cost_rules={},
+        )

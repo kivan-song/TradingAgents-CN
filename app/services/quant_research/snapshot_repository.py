@@ -56,6 +56,31 @@ class SnapshotRepository:
             persisted += 1
         return persisted
 
+    async def insert_experiment_snapshots(
+        self, snapshots: Sequence[Mapping[str, Any] | Any]
+    ) -> int:
+        """实验快照仅允许首次写入，防止重跑篡改既有证据。"""
+        persisted = 0
+        for snapshot in snapshots:
+            document = self._as_document(snapshot)
+            self._require_tushare(document)
+            self._require_snapshot_fields(document)
+            experiment_id = document.get("experiment_id")
+            if not experiment_id:
+                raise ValueError("experiment_id is required")
+            document["research_source"] = self.research_source
+            key = {
+                "experiment_id": experiment_id,
+                "signal_trade_date": document["signal_trade_date"],
+                "symbol": document["symbol"],
+            }
+            existing = await self._snapshots.find(key).to_list(1)
+            if existing:
+                raise ValueError("immutable_snapshot_exists")
+            await self._snapshots.insert_one(document)
+            persisted += 1
+        return persisted
+
     async def list_snapshot_dates(
         self, strategy_version: str, data_version: str
     ) -> list[Any]:

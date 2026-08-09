@@ -10,6 +10,7 @@ from app.core.response import ok
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
 from app.routers.auth_db import get_current_user
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
+from app.services.quant_research.backtest_run_service import BacktestRunService
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
     _MongoResearchRunRepository,
@@ -32,6 +33,20 @@ class HistoricalFinancialSyncRequest(BaseModel):
     start_date: date
     end_date: date
     symbols: list[str] | None = Field(default=None, max_length=6000)
+
+
+class BacktestRunRequest(BaseModel):
+    research_run_id: str = Field(min_length=1)
+
+
+class BacktestCompareRequest(BaseModel):
+    backtest_ids: list[str] = Field(min_length=2, max_length=10)
+
+
+def _backtest_service() -> BacktestRunService:
+    from app.core.database import get_mongo_db
+
+    return BacktestRunService(get_mongo_db())
 
 
 async def _research_symbols(symbols: list[str] | None) -> list[str]:
@@ -243,6 +258,38 @@ async def cancel_research_run(run_id: str, user: dict = Depends(get_current_user
         return ok(await ResearchRunService().cancel(run_id))
     except KeyError as error:
         raise HTTPException(status_code=404, detail="研究运行不存在") from error
+
+
+@router.post("/backtests")
+async def create_backtest(
+    request: BacktestRunRequest, user: dict = Depends(get_current_user)
+):
+    try:
+        return ok(await _backtest_service().run(request.research_run_id))
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/backtests/{backtest_id}")
+async def get_backtest(backtest_id: str, user: dict = Depends(get_current_user)):
+    result = await _backtest_service().get(backtest_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="回测结果不存在")
+    return ok(result)
+
+
+@router.post("/backtests/compare")
+async def compare_backtests(
+    request: BacktestCompareRequest, user: dict = Depends(get_current_user)
+):
+    try:
+        return ok(await _backtest_service().compare(request.backtest_ids))
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("/snapshot-dates")

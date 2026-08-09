@@ -15,6 +15,7 @@ from app.models.quant_research import (
     ResearchRunStatus,
 )
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
+from app.services.quant_research.experiment_service import ExperimentService
 from app.services.quant_research.research_calendar_service import ResearchCalendarService
 from app.services.quant_research.research_service import ResearchService
 from app.services.quant_research.snapshot_repository import SnapshotRepository
@@ -61,6 +62,13 @@ class _MongoResearchRunRepository(SnapshotRepository):
         self, snapshots: list[Mapping[str, Any] | Any]
     ) -> int:
         return await super().upsert_snapshots(
+            [_normalize_persisted_dates(snapshot) for snapshot in snapshots]
+        )
+
+    async def insert_experiment_snapshots(
+        self, snapshots: list[Mapping[str, Any] | Any]
+    ) -> int:
+        return await super().insert_experiment_snapshots(
             [_normalize_persisted_dates(snapshot) for snapshot in snapshots]
         )
 
@@ -188,6 +196,19 @@ class ResearchRunService:
             "cancel_requested": False,
             "failed_signal_dates": [],
         }
+        experiment = ExperimentService().create(
+            {
+                "strategy_id": request.strategy_version,
+                "start_date": request.start_date.isoformat(),
+                "end_date": request.end_date.isoformat(),
+                "frequency": request.frequency.value,
+                "top_n": 30,
+                "universe_mode": "transitional",
+                "execution_rules_version": "raw_open_close_v1",
+                "data_version": document["data_version"],
+            }
+        )
+        document.update(experiment)
         await self.repository.create_run(document)
         scheduler = self.scheduler_service
         if scheduler is None:
@@ -249,7 +270,12 @@ class ResearchRunService:
                 score_snapshot = getattr(self.scoring_service, "score_snapshot", None)
                 if score_snapshot is None:
                     score_snapshot = self.scoring_service.score
-                scored = await _maybe_await(score_snapshot(universe))
+                parameter_count = len(inspect.signature(score_snapshot).parameters)
+                scored = await _maybe_await(
+                    score_snapshot(universe, latest["strategy_version"])
+                    if parameter_count >= 2
+                    else score_snapshot(universe)
+                )
                 await self._update_progress(
                     run_id, ResearchRunStage.WRITING_SNAPSHOTS, signal_date
                 )
@@ -260,7 +286,13 @@ class ResearchRunService:
                     snapshot_exclusions,
                     universe_exclusions,
                 )
-                await self.repository.upsert_snapshots(snapshots)
+                insert_snapshots = getattr(
+                    self.repository, "insert_experiment_snapshots", None
+                )
+                if insert_snapshots is None:
+                    await self.repository.upsert_snapshots(snapshots)
+                else:
+                    await insert_snapshots(snapshots)
                 await self._save_checkpoint(run_id, signal_key, {"status": "completed"})
             except Exception as error:
                 await self._save_checkpoint(
@@ -453,6 +485,7 @@ class ResearchRunService:
             snapshots.append(
                 {
                     "run_id": run["run_id"],
+                    "experiment_id": run["experiment_id"],
                     "strategy_version": run["strategy_version"],
                     "data_version": run["data_version"],
                     "research_source": run.get("research_source", "tushare"),

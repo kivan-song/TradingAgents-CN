@@ -1,5 +1,7 @@
 import asyncio
 from datetime import date, timedelta
+from math import sqrt
+from statistics import mean
 from typing import Any, Iterable
 
 
@@ -129,7 +131,20 @@ class DataSnapshotService:
         ).to_list(None)
         financial_records = await database["stock_financial_data"].find(
             {
-                "ann_date_key": {"$lte": signal_date.strftime("%Y%m%d")}
+                "$or": [
+                    {
+                        "ann_date": {
+                            "$regex": r"^\d{4}-\d{2}-\d{2}$",
+                            "$lte": signal_date.isoformat(),
+                        }
+                    },
+                    {
+                        "ann_date": {
+                            "$regex": r"^\d{8}$",
+                            "$lte": signal_date.strftime("%Y%m%d"),
+                        }
+                    },
+                ]
             },
             {
                 "_id": 0,
@@ -241,6 +256,22 @@ class DataSnapshotService:
                 self._add_exclusion(exclusions, "missing_required_data")
                 continue
 
+            qfq_closes = [
+                self._as_positive_float(item.get("qfq_close", item.get("close")))
+                for item in history[-61:]
+            ]
+            if any(value is None for value in qfq_closes):
+                self._add_exclusion(exclusions, "missing_required_data")
+                continue
+            daily_returns = [
+                qfq_closes[index] / qfq_closes[index - 1] - 1
+                for index in range(1, len(qfq_closes))
+            ]
+            volatility_60d = sqrt(
+                sum((item - mean(daily_returns)) ** 2 for item in daily_returns)
+                / len(daily_returns)
+            )
+
             included.append(
                 {
                     "code": code,
@@ -254,6 +285,10 @@ class DataSnapshotService:
                     "operating_cashflow_to_net_income": operating_cashflow / net_income,
                     "return_20d": (qfq_close / qfq_close_20_days_ago - 1) * 100,
                     "return_60d": (qfq_close / qfq_close_60_days_ago - 1) * 100,
+                    "robust_trend_return": (qfq_closes[-11] / qfq_closes[0] - 1) * 100,
+                    "return_10d": (qfq_closes[-1] / qfq_closes[-11] - 1) * 100,
+                    "ma20_deviation": (qfq_closes[-1] / mean(qfq_closes[-20:]) - 1) * 100,
+                    "volatility_60d": volatility_60d,
                 }
             )
 
