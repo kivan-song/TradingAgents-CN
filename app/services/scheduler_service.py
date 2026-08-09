@@ -735,15 +735,20 @@ class SchedulerService:
         try:
             db = self._get_db()
 
-            # 查找超过30分钟仍处于running状态的任务
+            # A running task is healthy while it continues reporting progress.
             threshold_time = get_utc8_now() - timedelta(minutes=30)
 
             zombie_tasks = await db.scheduler_executions.find({
                 "status": "running",
-                "timestamp": {"$lt": threshold_time}
+                "$or": [
+                    {"updated_at": {"$lt": threshold_time}},
+                    {"updated_at": {"$exists": False}, "timestamp": {"$lt": threshold_time}},
+                ],
             }).to_list(length=100)
 
             for task in zombie_tasks:
+                completed_at = get_utc8_now()
+                execution_time = (completed_at - task["timestamp"]).total_seconds()
                 # 更新为failed状态
                 await db.scheduler_executions.update_one(
                     {"_id": task["_id"]},
@@ -751,7 +756,9 @@ class SchedulerService:
                         "$set": {
                             "status": "failed",
                             "error_message": "任务执行超时或进程异常终止",
-                            "updated_at": get_utc8_now()
+                            "updated_at": completed_at,
+                            "completed_at": completed_at,
+                            "execution_time": execution_time,
                         }
                     }
                 )
@@ -903,13 +910,12 @@ class SchedulerService:
 
             # 如果是完成状态（success/failed），先查找是否有对应的 running 记录
             if status in ["success", "failed"]:
-                # 查找最近的 running 记录（5分钟内）
-                five_minutes_ago = get_utc8_now() - timedelta(minutes=5)
+                # Long-running jobs may take hours; close their original
+                # running record rather than inserting a second terminal row.
                 existing_record = await db.scheduler_executions.find_one(
                     {
                         "job_id": job_id,
                         "status": "running",
-                        "timestamp": {"$gte": five_minutes_ago}
                     },
                     sort=[("timestamp", -1)]
                 )
@@ -919,7 +925,8 @@ class SchedulerService:
                     update_data = {
                         "status": status,
                         "execution_time": execution_time,
-                        "updated_at": get_utc8_now()
+                        "updated_at": get_utc8_now(),
+                        "completed_at": get_utc8_now(),
                     }
 
                     if return_value:

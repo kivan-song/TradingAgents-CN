@@ -555,8 +555,12 @@
         <el-descriptions-item label="更新时间">
           {{ formatDateTime(currentExecution.updated_at || currentExecution.timestamp) }}
         </el-descriptions-item>
-        <el-descriptions-item label="执行时长" v-if="currentExecution.execution_time !== undefined">
-          {{ currentExecution.execution_time.toFixed(2) }}秒
+        <el-descriptions-item label="执行时长">
+          {{ currentExecution.execution_time !== undefined && currentExecution.execution_time !== null
+            ? `${currentExecution.execution_time.toFixed(2)}秒`
+            : currentExecution.status === 'running'
+              ? calculateRunningTime(currentExecution.timestamp)
+              : '-' }}
         </el-descriptions-item>
         <el-descriptions-item label="错误信息" v-if="currentExecution.error_message">
           <el-text type="danger">{{ currentExecution.error_message }}</el-text>
@@ -896,6 +900,9 @@ const startAutoRefresh = () => {
         loadHistory()
       }
     }
+    if (executionDetailDialogVisible.value) {
+      refreshCurrentExecution()
+    }
   }, 5000)
 }
 
@@ -908,7 +915,15 @@ const stopAutoRefresh = () => {
 
 // 监听对话框关闭，停止自动刷新
 watch(historyDialogVisible, (newVal) => {
-  if (!newVal) {
+  if (!newVal && !executionDetailDialogVisible.value) {
+    stopAutoRefresh()
+  }
+})
+
+watch(executionDetailDialogVisible, (newVal) => {
+  if (newVal) {
+    startAutoRefresh()
+  } else if (!historyDialogVisible.value) {
     stopAutoRefresh()
   }
 })
@@ -953,6 +968,18 @@ const handleExecutionPageChange = (page: number) => {
 const showExecutionDetail = (execution: JobExecution) => {
   currentExecution.value = execution
   executionDetailDialogVisible.value = true
+}
+
+const refreshCurrentExecution = async () => {
+  const selected = currentExecution.value
+  if (!selected?._id) return
+  try {
+    const res = await getJobExecutions({ job_id: selected.job_id, limit: 200 })
+    const latest = (res.data?.items || []).find((item: JobExecution) => item._id === selected._id)
+    if (latest) currentExecution.value = latest
+  } catch (error) {
+    console.warn('刷新执行详情失败', error)
+  }
 }
 
 const formatExecutionStatus = (status: string) => {
@@ -1184,4 +1211,3 @@ onMounted(() => {
   }
 }
 </style>
-
