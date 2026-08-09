@@ -64,6 +64,28 @@ class _MongoResearchRunRepository(SnapshotRepository):
             [_normalize_persisted_dates(snapshot) for snapshot in snapshots]
         )
 
+    async def list_snapshot_dates(
+        self, strategy_version: str, data_version: str
+    ) -> list[date]:
+        stored_dates = await super().list_snapshot_dates(
+            strategy_version, data_version
+        )
+        return sorted(_as_date(stored_date) for stored_date in stored_dates)
+
+    async def get_ranked_snapshot(
+        self, strategy_version: str, data_version: str, signal_date: Any
+    ) -> list[dict[str, Any]]:
+        documents = await super().get_ranked_snapshot(
+            strategy_version,
+            data_version,
+            _normalize_persisted_dates(signal_date),
+        )
+        for document in documents:
+            for field in ("signal_trade_date", "planned_execution_date"):
+                if document.get(field) is not None:
+                    document[field] = _as_date(document[field])
+        return documents
+
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         document = await self._runs.find_one({"run_id": run_id}, {"_id": 0})
         return dict(document) if document is not None else None

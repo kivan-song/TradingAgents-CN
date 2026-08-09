@@ -87,17 +87,68 @@ class BsonCheckingCollection:
     def __init__(self):
         self.inserted = []
         self.updated = []
+        self.documents = []
 
     async def insert_one(self, document):
         BSON.encode(document)
         self.inserted.append(deepcopy(document))
+        self.documents.append(deepcopy(document))
         return SimpleNamespace()
 
     async def update_one(self, query, update, upsert=False):
         BSON.encode(query)
         BSON.encode(update)
         self.updated.append((deepcopy(query), deepcopy(update), upsert))
-        return SimpleNamespace(matched_count=1)
+        for document in self.documents:
+            if self._matches(document, query):
+                document.update(deepcopy(update["$set"]))
+                return SimpleNamespace(matched_count=1)
+        if upsert:
+            self.documents.append({**deepcopy(query), **deepcopy(update["$set"])})
+            return SimpleNamespace(matched_count=0)
+        return SimpleNamespace(matched_count=0)
+
+    async def distinct(self, field, query):
+        return list(
+            {
+                document[field]
+                for document in self.documents
+                if self._matches(document, query)
+            }
+        )
+
+    def find(self, query, projection=None):
+        return BsonCheckingCursor(
+            [
+                deepcopy(document)
+                for document in self.documents
+                if self._matches(document, query)
+            ]
+        )
+
+    @staticmethod
+    def _matches(document, query):
+        for key, expected in query.items():
+            if isinstance(expected, dict) and "$ne" in expected:
+                if document.get(key) == expected["$ne"]:
+                    return False
+            elif document.get(key) != expected:
+                return False
+        return True
+
+
+class BsonCheckingCursor:
+    def __init__(self, documents):
+        self.documents = documents
+
+    def sort(self, field, direction):
+        self.documents.sort(
+            key=lambda document: document[field], reverse=direction < 0
+        )
+        return self
+
+    async def to_list(self, length=None):
+        return self.documents if length is None else self.documents[:length]
 
 
 class BsonCheckingDatabase(dict):
@@ -287,6 +338,41 @@ def test_default_mongo_repository_encodes_all_persisted_dates_as_iso_strings():
         snapshot_update = database["quant_research_factor_snapshots"].updated[0]
         assert snapshot_update[0]["signal_trade_date"] == "2024-01-31"
         assert snapshot_update[1]["$set"]["planned_execution_date"] == "2024-02-01"
+
+    asyncio.run(scenario())
+
+
+def test_default_mongo_repository_round_trips_snapshot_date_contract():
+    """若 ISO 存储导致 date 查询不命中或日期列表泄漏字符串，此测试应失败。"""
+
+    async def scenario():
+        repository = _MongoResearchRunRepository(BsonCheckingDatabase())
+        await repository.upsert_snapshots(
+            [
+                {
+                    "strategy_version": "strategy-v1",
+                    "data_version": "data-v1",
+                    "research_source": "tushare",
+                    "signal_trade_date": date(2024, 1, 31),
+                    "planned_execution_date": date(2024, 2, 1),
+                    "symbol": "600000",
+                    "universe_mode": "transitional",
+                    "rank": 1,
+                }
+            ]
+        )
+
+        snapshots = await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v1", date(2024, 1, 31)
+        )
+        snapshot_dates = await repository.list_snapshot_dates(
+            "strategy-v1", "data-v1"
+        )
+
+        assert len(snapshots) == 1
+        assert snapshots[0]["signal_trade_date"] == date(2024, 1, 31)
+        assert snapshots[0]["planned_execution_date"] == date(2024, 2, 1)
+        assert snapshot_dates == [date(2024, 1, 31)]
 
     asyncio.run(scenario())
 
