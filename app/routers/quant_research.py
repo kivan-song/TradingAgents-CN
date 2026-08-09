@@ -31,14 +31,45 @@ def _not_built_error() -> HTTPException:
 
 
 async def _read_snapshot(
-    strategy_version: str, data_version: str, signal_date: date
+    strategy_version: str,
+    data_version: str,
+    signal_date: date,
+    repository: _MongoResearchRunRepository | None = None,
 ) -> list[dict[str, Any]]:
-    candidates = await _snapshot_repository().get_ranked_snapshot(
+    repository = repository or _snapshot_repository()
+    candidates = await repository.get_ranked_snapshot(
         strategy_version, data_version, signal_date
     )
     if not candidates:
         raise _not_built_error()
     return candidates
+
+
+async def _read_default_preview_snapshot(signal_date: date) -> list[dict[str, Any]]:
+    """从已完成运行中选择最新且确实包含该信号日的快照版本。"""
+
+    repository = _snapshot_repository()
+    completed_statuses = {"succeeded", "partial_success"}
+    runs = await repository.list_runs()
+    eligible_runs = [
+        run
+        for run in runs
+        if run.get("strategy_version") == _DEFAULT_STRATEGY_VERSION
+        and run.get("research_source", "tushare") == "tushare"
+        and str(run.get("status")) in completed_statuses
+        and run.get("data_version")
+    ]
+    eligible_runs.sort(
+        key=lambda run: (str(run.get("updated_at") or ""), str(run["data_version"])),
+        reverse=True,
+    )
+    for run in eligible_runs:
+        candidates = await repository.get_ranked_snapshot(
+            _DEFAULT_STRATEGY_VERSION, run["data_version"], signal_date
+        )
+        if candidates:
+            return candidates
+    raise _not_built_error()
 
 
 @router.get("/strategy")
@@ -55,11 +86,7 @@ async def get_data_status(user: dict = Depends(get_current_user)):
 async def preview_candidates(
     request: SnapshotPreviewRequest, user: dict = Depends(get_current_user)
 ):
-    candidates = await _read_snapshot(
-        _DEFAULT_STRATEGY_VERSION,
-        request.signal_date.isoformat(),
-        request.signal_date,
-    )
+    candidates = await _read_default_preview_snapshot(request.signal_date)
     return ok(
         {
             "signal_date": request.signal_date.isoformat(),

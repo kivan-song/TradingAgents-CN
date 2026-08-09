@@ -91,7 +91,18 @@ def test_snapshot_endpoints_read_ranked_data_with_a_hard_limit(monkeypatch):
 
 def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
     class FakeRepository:
+        async def list_runs(self):
+            return [
+                {
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "data_version": "2024-01-31",
+                    "status": "succeeded",
+                    "updated_at": "2024-02-01T00:00:00+00:00",
+                }
+            ]
+
         async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+            assert data_version == "2024-01-31"
             return [{"rank": 1, "symbol": "600000"}] * 31
 
     async def fail_if_called(*args, **kwargs):
@@ -108,8 +119,62 @@ def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
     assert response["data"]["candidates"][0]["rank"] == 1
 
 
+def test_preview_uses_latest_completed_run_version_that_contains_signal_date(monkeypatch):
+    queried_versions = []
+
+    class FakeRepository:
+        async def list_runs(self):
+            return [
+                {
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "data_version": "2024-03-31",
+                    "status": "queued",
+                    "updated_at": "2024-04-02T00:00:00+00:00",
+                },
+                {
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "data_version": "2024-02-29",
+                    "status": "succeeded",
+                    "updated_at": "2024-03-01T00:00:00+00:00",
+                },
+                {
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "data_version": "2024-03-31",
+                    "status": "partial_success",
+                    "updated_at": "2024-04-01T00:00:00+00:00",
+                },
+            ]
+
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+            queried_versions.append(data_version)
+            if data_version == "2024-03-31":
+                return []
+            if data_version == "2024-02-29":
+                return [{"rank": 1, "symbol": "600000"}]
+            raise AssertionError("不得读取排队运行的数据版本")
+
+    monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: FakeRepository())
+
+    response = asyncio.run(
+        preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 1, 31)), {"id": "user-1"})
+    )
+
+    assert response["data"]["candidates"] == [{"rank": 1, "symbol": "600000"}]
+    assert queried_versions == ["2024-03-31", "2024-02-29"]
+
+
 def test_snapshot_queries_return_404_when_the_date_is_not_built(monkeypatch):
     class EmptyRepository:
+        async def list_runs(self):
+            return [
+                {
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "data_version": "2024-01-31",
+                    "status": "succeeded",
+                    "updated_at": "2024-02-01T00:00:00+00:00",
+                }
+            ]
+
         async def get_ranked_snapshot(self, *args):
             return []
 
