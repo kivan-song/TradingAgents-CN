@@ -361,6 +361,29 @@ async def create_database_indexes(db):
             [("period", 1), ("trade_date", 1)]
         )
 
+        # 研究运行的状态队列查询与版本化因子快照读写索引。
+        research_runs = db["quant_research_runs"]
+        await research_runs.create_index([("status", 1), ("updated_at", -1)])
+
+        factor_snapshots = db["quant_research_factor_snapshots"]
+        await factor_snapshots.create_index(
+            [
+                ("strategy_version", 1),
+                ("data_version", 1),
+                ("signal_trade_date", 1),
+                ("symbol", 1),
+            ],
+            unique=True,
+        )
+        await factor_snapshots.create_index(
+            [
+                ("strategy_version", 1),
+                ("data_version", 1),
+                ("signal_trade_date", 1),
+                ("rank", 1),
+            ]
+        )
+
         # market_quotes 的索引
         market_quotes = db["market_quotes"]
         await market_quotes.create_index([("code", 1)], unique=True)

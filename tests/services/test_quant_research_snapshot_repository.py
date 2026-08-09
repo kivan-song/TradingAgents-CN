@@ -1,0 +1,152 @@
+import asyncio
+from datetime import date
+
+from app.services.quant_research.snapshot_repository import SnapshotRepository
+
+
+class FakeResult:
+    def __init__(self, *, matched_count=0, upserted_id=None):
+        self.matched_count = matched_count
+        self.upserted_id = upserted_id
+
+
+class FakeCollection:
+    def __init__(self):
+        self.documents = []
+        self.indexes = []
+
+    async def create_index(self, keys, **kwargs):
+        self.indexes.append((keys, kwargs))
+
+    async def insert_one(self, document):
+        self.documents.append(dict(document))
+        return FakeResult(upserted_id=document["run_id"])
+
+    async def update_one(self, query, update, upsert=False):
+        for document in self.documents:
+            if all(document.get(key) == value for key, value in query.items()):
+                document.update(update["$set"])
+                return FakeResult(matched_count=1)
+        if upsert:
+            self.documents.append({**query, **update["$set"]})
+            return FakeResult(upserted_id="upserted")
+        return FakeResult()
+
+    async def distinct(self, field, query):
+        return sorted(
+            {
+                document[field]
+                for document in self.documents
+                if all(document.get(key) == value for key, value in query.items())
+            }
+        )
+
+    def find(self, query):
+        documents = [
+            dict(document)
+            for document in self.documents
+            if all(document.get(key) == value for key, value in query.items())
+        ]
+        return FakeCursor(documents)
+
+
+class FakeCursor:
+    def __init__(self, documents):
+        self.documents = documents
+
+    def sort(self, field, direction):
+        self.documents.sort(key=lambda document: document[field], reverse=direction < 0)
+        return self
+
+    async def to_list(self, length=None):
+        return self.documents if length is None else self.documents[:length]
+
+
+class FakeDatabase(dict):
+    def __missing__(self, key):
+        collection = FakeCollection()
+        self[key] = collection
+        return collection
+
+
+def test_snapshots_keep_same_symbol_isolated_by_data_version():
+    async def scenario():
+        repository = SnapshotRepository(FakeDatabase())
+        common = {
+            "strategy_version": "strategy-v1",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "symbol": "600000.SH",
+            "universe_mode": "all_a_share",
+            "rank": 1,
+            "factor_scores": {"quality": 0.8},
+        }
+
+        await repository.upsert_snapshots(
+            [{**common, "data_version": "data-v1"}, {**common, "data_version": "data-v2"}]
+        )
+
+        assert await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v1", date(2024, 1, 31)
+        ) == [{**common, "data_version": "data-v1", "research_source": "tushare"}]
+        assert await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v2", date(2024, 1, 31)
+        ) == [{**common, "data_version": "data-v2", "research_source": "tushare"}]
+
+    asyncio.run(scenario())
+
+
+def test_ranked_snapshot_is_returned_in_ascending_rank_order():
+    async def scenario():
+        repository = SnapshotRepository(FakeDatabase())
+        base = {
+            "strategy_version": "strategy-v1",
+            "data_version": "data-v1",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "universe_mode": "all_a_share",
+            "factor_scores": {"quality": 0.8},
+        }
+
+        await repository.upsert_snapshots(
+            [
+                {**base, "symbol": "600001.SH", "rank": 2},
+                {**base, "symbol": "600000.SH", "rank": 1},
+            ]
+        )
+
+        snapshots = await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v1", date(2024, 1, 31)
+        )
+
+        assert [snapshot["rank"] for snapshot in snapshots] == [1, 2]
+
+    asyncio.run(scenario())
+
+
+def test_database_creates_versioned_snapshot_and_run_indexes():
+    from app.core.database import create_database_indexes
+
+    async def scenario():
+        database = FakeDatabase()
+
+        await create_database_indexes(database)
+
+        snapshot_indexes = database["quant_research_factor_snapshots"].indexes
+        assert ([
+            ("strategy_version", 1),
+            ("data_version", 1),
+            ("signal_trade_date", 1),
+            ("symbol", 1),
+        ], {"unique": True}) in snapshot_indexes
+        assert ([
+            ("strategy_version", 1),
+            ("data_version", 1),
+            ("signal_trade_date", 1),
+            ("rank", 1),
+        ], {}) in snapshot_indexes
+        assert ([("status", 1), ("updated_at", -1)], {}) in database[
+            "quant_research_runs"
+        ].indexes
+
+    asyncio.run(scenario())
