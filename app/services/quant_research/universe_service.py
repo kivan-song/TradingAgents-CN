@@ -29,7 +29,14 @@ class UniverseService:
         if security.get("suspended"):
             return "suspended"
 
-        list_date = date.fromisoformat(str(security["list_date"]))
+        list_date = UniverseService._parse_listing_date(security["list_date"])
         if (as_of - list_date).days < 365:
             return "listing_age"
         return None
+
+    @staticmethod
+    def _parse_listing_date(value: Any) -> date:
+        date_text = str(value)
+        if len(date_text) == 8 and date_text.isdigit():
+            return date(int(date_text[:4]), int(date_text[4:6]), int(date_text[6:]))
+        return date.fromisoformat(date_text)

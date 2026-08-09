@@ -23,3 +23,20 @@ def test_universe_excludes_growth_boards_st_new_listings_and_suspensions():
         "listing_age": 1,
         "suspended": 1,
     }
+
+
+def test_universe_accepts_tushare_compact_listing_dates():
+    eligible, exclusions = UniverseService().build(
+        [
+            {
+                "code": "000001",
+                "name": "平安银行",
+                "list_date": "19910403",
+                "suspended": False,
+            }
+        ],
+        date(2026, 4, 30),
+    )
+
+    assert [security["code"] for security in eligible] == ["000001"]
+    assert exclusions == {}
