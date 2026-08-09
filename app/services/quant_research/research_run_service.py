@@ -277,6 +277,11 @@ class ResearchRunService:
         return await self._require_run(run_id)
 
     async def resume(self, run_id: str) -> ResearchRunRecord:
+        await self.prepare_resume(run_id)
+        return await self.execute(run_id)
+
+    async def prepare_resume(self, run_id: str) -> ResearchRunRecord:
+        """仅重置运行状态；由调用方决定何时执行长耗时研究。"""
         await self._require_run(run_id)
         await self.repository.update_run(
             run_id,
@@ -287,7 +292,7 @@ class ResearchRunService:
                 "error_summary": None,
             },
         )
-        return await self.execute(run_id)
+        return await self._require_run(run_id)
 
     async def cancel(self, run_id: str) -> ResearchRunRecord:
         await self._require_run(run_id)

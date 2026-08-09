@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import date
 from typing import Any
 
@@ -21,6 +22,8 @@ from app.services.quant_research.historical_financial_sync_service import Histor
 router = APIRouter(prefix="/quant-research", tags=["quant-research"])
 _DEFAULT_STRATEGY_VERSION = "a_share_quality_value_momentum_v1"
 _historical_financial_jobs: dict[str, asyncio.Task] = {}
+_research_run_jobs: dict[str, asyncio.Task] = {}
+logger = logging.getLogger(__name__)
 
 
 class HistoricalFinancialSyncRequest(BaseModel):
@@ -56,6 +59,22 @@ def _start_historical_financial_job(task_id: str) -> None:
     job = asyncio.create_task(HistoricalFinancialSyncService().run(task_id))
     _historical_financial_jobs[task_id] = job
     job.add_done_callback(lambda _job: _historical_financial_jobs.pop(task_id, None))
+
+
+def _start_research_run_job(run_id: str) -> None:
+    existing = _research_run_jobs.get(run_id)
+    if existing and not existing.done():
+        return
+
+    async def run() -> None:
+        try:
+            await ResearchRunService().resume(run_id)
+        except Exception:
+            logger.exception("后台恢复策略研究失败: %s", run_id)
+
+    job = asyncio.create_task(run())
+    _research_run_jobs[run_id] = job
+    job.add_done_callback(lambda _job: _research_run_jobs.pop(run_id, None))
 
 
 def _snapshot_repository() -> _MongoResearchRunRepository:
@@ -208,7 +227,12 @@ async def get_research_run(run_id: str, user: dict = Depends(get_current_user)):
 @router.post("/research-runs/{run_id}/resume")
 async def resume_research_run(run_id: str, user: dict = Depends(get_current_user)):
     try:
-        return ok(await ResearchRunService().resume(run_id))
+        if run_id in _research_run_jobs and not _research_run_jobs[run_id].done():
+            run = await ResearchRunService().get(run_id)
+            return ok(run)
+        run = await ResearchRunService().prepare_resume(run_id)
+        _start_research_run_job(run_id)
+        return ok(run)
     except KeyError as error:
         raise HTTPException(status_code=404, detail="研究运行不存在") from error
 

@@ -53,6 +53,9 @@ def test_research_run_endpoints_delegate_to_run_service(monkeypatch):
         async def get(self, run_id):
             return {"run_id": run_id}
 
+        async def prepare_resume(self, run_id):
+            return {"run_id": run_id, "status": "running"}
+
         async def resume(self, run_id):
             return {"run_id": run_id, "status": "running"}
 
@@ -67,6 +70,36 @@ def test_research_run_endpoints_delegate_to_run_service(monkeypatch):
     assert asyncio.run(get_research_run("run-1", {"id": "user-1"}))["data"]["run_id"] == "run-1"
     assert asyncio.run(resume_research_run("run-1", {"id": "user-1"}))["data"]["status"] == "running"
     assert asyncio.run(cancel_research_run("run-1", {"id": "user-1"}))["data"]["status"] == "cancelled"
+
+
+def test_resume_endpoint_returns_before_long_running_research_finishes(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class FakeRunService:
+        prepared = 0
+
+        async def prepare_resume(self, run_id):
+            self.__class__.prepared += 1
+            return {"run_id": run_id, "status": "queued"}
+
+        async def resume(self, run_id):
+            started.set()
+            await release.wait()
+            return {"run_id": run_id, "status": "succeeded"}
+
+    async def scenario():
+        monkeypatch.setattr("app.routers.quant_research.ResearchRunService", FakeRunService)
+        response = await asyncio.wait_for(
+            resume_research_run("run-long", {"id": "user-1"}), timeout=0.05
+        )
+        assert response["data"] == {"run_id": "run-long", "status": "queued"}
+        await asyncio.wait_for(started.wait(), timeout=0.05)
+        assert FakeRunService.prepared == 1
+        release.set()
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
 
 
 def test_snapshot_endpoints_read_ranked_data_with_a_hard_limit(monkeypatch):
