@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
 
@@ -27,6 +28,49 @@ class FakeCollection:
 
     def find(self, _query, _projection):
         return FakeCursor([self.latest_document] if self.latest_document else [])
+
+
+class BlockingCursor(FakeCursor):
+    def __init__(self, documents, probe, operation):
+        super().__init__(documents)
+        self.probe = probe
+        self.operation = operation
+
+    async def to_list(self, _length):
+        self.probe.mark_started(self.operation)
+        await self.probe.release.wait()
+        return self.documents
+
+
+class BlockingCollection(FakeCollection):
+    def __init__(self, count, latest_document, probe, name):
+        super().__init__(count, latest_document)
+        self.probe = probe
+        self.name = name
+
+    async def count_documents(self, _query):
+        self.probe.mark_started(f"{self.name}_count")
+        await self.probe.release.wait()
+        return self.count
+
+    def find(self, _query, _projection):
+        return BlockingCursor(
+            [self.latest_document] if self.latest_document else [],
+            self.probe,
+            f"{self.name}_latest",
+        )
+
+
+class QueryProbe:
+    def __init__(self):
+        self.started = set()
+        self.all_started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def mark_started(self, operation):
+        self.started.add(operation)
+        if len(self.started) == 5:
+            self.all_started.set()
 
 
 def test_data_status_reports_history_and_financial_readiness():
@@ -76,3 +120,33 @@ def test_data_status_explains_each_missing_research_requirement():
         {"id": "daily_quotes", "ready": True, "count": 20},
         {"id": "financial_records", "ready": False, "count": 0},
     ]
+
+
+def test_data_status_starts_independent_database_reads_concurrently():
+    async def get_status_after_all_reads_start():
+        probe = QueryProbe()
+        database = {
+            "stock_basic_info": BlockingCollection(3_000, None, probe, "basics"),
+            "stock_daily_quotes": BlockingCollection(
+                1_000, {"trade_date": "2024-06-28"}, probe, "quotes"
+            ),
+            "stock_financial_data": BlockingCollection(
+                500, {"ann_date": "2024-06-20"}, probe, "financials"
+            ),
+        }
+        task = asyncio.create_task(DataSnapshotService(database).get_data_status())
+        try:
+            await asyncio.wait_for(probe.all_started.wait(), timeout=1)
+            assert probe.started == {
+                "basics_count",
+                "quotes_latest",
+                "quotes_count",
+                "financials_latest",
+                "financials_count",
+            }
+        finally:
+            probe.release.set()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(get_status_after_all_reads_start())

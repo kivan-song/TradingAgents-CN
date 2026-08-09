@@ -360,6 +360,10 @@ async def create_database_indexes(db):
         await daily_quotes.create_index(
             [("period", 1), ("trade_date", 1)]
         )
+        await daily_quotes.create_index([("trade_date", -1)])
+
+        financials = db["stock_financial_data"]
+        await financials.create_index([("ann_date", -1)])
 
         # 研究运行的状态队列查询与版本化因子快照读写索引。
         research_runs = db["quant_research_runs"]

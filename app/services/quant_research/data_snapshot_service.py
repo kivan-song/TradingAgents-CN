@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, timedelta
 from typing import Any, Iterable
 
@@ -16,22 +17,36 @@ class DataSnapshotService:
         quotes = database["stock_daily_quotes"]
         financials = database["stock_financial_data"]
         basics = database["stock_basic_info"]
-        try:
-            sync_state = await database["research_market_data_sync_state"].find_one(
-                {"_id": "research_market_data"}, {"_id": 0}
-            )
-        except KeyError:
-            sync_state = None
+        async def load_sync_state() -> dict[str, Any] | None:
+            try:
+                return await database["research_market_data_sync_state"].find_one(
+                    {"_id": "research_market_data"}, {"_id": 0}
+                )
+            except KeyError:
+                return None
+
+        (
+            sync_state,
+            latest_quote,
+            latest_financial,
+            daily_quotes_count,
+            financial_records_count,
+            stock_basic_count,
+        ) = await asyncio.gather(
+            load_sync_state(),
+            quotes.find({}, {"trade_date": 1, "_id": 0})
+            .sort("trade_date", -1)
+            .limit(1)
+            .to_list(1),
+            financials.find({}, {"ann_date": 1, "_id": 0})
+            .sort("ann_date", -1)
+            .limit(1)
+            .to_list(1),
+            quotes.count_documents({}),
+            financials.count_documents({}),
+            basics.count_documents({}),
+        )
         sync_state = sync_state or {}
-        latest_quote = await quotes.find({}, {"trade_date": 1, "_id": 0}).sort(
-            "trade_date", -1
-        ).limit(1).to_list(1)
-        latest_financial = await financials.find({}, {"ann_date": 1, "_id": 0}).sort(
-            "ann_date", -1
-        ).limit(1).to_list(1)
-        daily_quotes_count = await quotes.count_documents({})
-        financial_records_count = await financials.count_documents({})
-        stock_basic_count = await basics.count_documents({})
         requirements = [
             {
                 "id": "stock_basics",

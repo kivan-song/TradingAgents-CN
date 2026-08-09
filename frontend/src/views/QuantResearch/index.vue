@@ -223,7 +223,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type TagProps } from 'element-plus'
 import {
   quantResearchApi,
   type FactorSnapshotResult,
@@ -233,6 +233,7 @@ import {
   type ResearchRunStatus
 } from '@/api/quantResearch'
 import { getResearchRunCounters } from '@/utils/quantResearchProgress'
+import { loadQuantResearchInitialData } from '@/utils/quantResearchInitialLoad'
 
 const strategy = ref<Record<string, any> | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
@@ -313,7 +314,7 @@ const statusLabel = (value: ResearchRunStatus) =>
     failed: '失败',
     cancelled: '已取消'
   })[value]
-const statusTagType = (value: ResearchRunStatus) =>
+const statusTagType = (value: ResearchRunStatus): TagProps['type'] =>
   ({
     queued: 'info',
     running: 'primary',
@@ -332,7 +333,7 @@ const stageLabel = (value: string) =>
       summarizing: '汇总结果'
     }) as Record<string, string>
   )[value] || value
-const factorLabel = (value: string) =>
+const factorLabel = (value: string | number) =>
   (
     ({
       quality_score: '质量',
@@ -340,7 +341,7 @@ const factorLabel = (value: string) =>
       momentum_score: '动量',
       composite_score: '综合'
     }) as Record<string, string>
-  )[value] || value
+  )[String(value)] || String(value)
 const formatTime = (value: string | null) =>
   value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 const isSnapshotDateDisabled = (value: Date) => {
@@ -428,29 +429,42 @@ const loadSnapshots = async () => {
   )
   snapshotResult.value = response.data
 }
-const loadInitialData = async () => {
+const loadInitialData = () => {
   loadingStrategy.value = true
   loadingStatus.value = true
-  try {
-    const [strategyResponse, statusResponse, runsResponse] = await Promise.all([
-      quantResearchApi.getStrategy(),
-      quantResearchApi.getDataStatus(),
-      quantResearchApi.listResearchRuns()
-    ])
-    strategy.value = strategyResponse.data
-    status.value = statusResponse.data
-    runs.value = runsResponse.data
-    if (runs.value[0]) {
-      selectedRunId.value = runs.value[0].run_id
-      await selectRun(selectedRunId.value)
+  void loadQuantResearchInitialData({
+    getStrategy: async () => {
+      try {
+        return (await quantResearchApi.getStrategy()).data
+      } finally {
+        loadingStrategy.value = false
+      }
+    },
+    getDataStatus: async () => {
+      try {
+        return (await quantResearchApi.getDataStatus()).data
+      } finally {
+        loadingStatus.value = false
+      }
+    },
+    listRuns: async () => (await quantResearchApi.listResearchRuns()).data,
+    onStrategy: strategyData => {
+      strategy.value = strategyData
+    },
+    onDataStatus: statusData => {
+      status.value = statusData
+      const latestDate = statusData.latest_daily_quote_date || ''
+      runForm.value.start_date = latestDate
+      runForm.value.end_date = latestDate
+    },
+    onRuns: async runsData => {
+      runs.value = runsData
+      if (runs.value[0]) {
+        selectedRunId.value = runs.value[0].run_id
+        await selectRun(selectedRunId.value)
+      }
     }
-    const latestDate = statusResponse.data.latest_daily_quote_date || ''
-    runForm.value.start_date = latestDate
-    runForm.value.end_date = latestDate
-  } finally {
-    loadingStrategy.value = false
-    loadingStatus.value = false
-  }
+  }).catch(() => undefined)
 }
 onMounted(loadInitialData)
 onBeforeUnmount(stopPolling)
