@@ -1,0 +1,95 @@
+from datetime import date
+
+import pytest
+from pydantic import ValidationError
+
+from app.models.quant_research import (
+    FactorSnapshotResponse,
+    ResearchRunDetail,
+    ResearchRunRequest,
+    ResearchRunStage,
+    ResearchRunStatus,
+)
+
+
+def test_研究运行请求使用预期默认值():
+    """策略版本、研究源和强制重建的默认值发生变化时，此测试应失败。"""
+    request = ResearchRunRequest(
+        start_date=date(2021, 1, 1),
+        end_date=date(2021, 12, 31),
+    )
+
+    assert request.frequency.value == "monthly"
+    assert request.strategy_version == "a_share_quality_value_momentum_v1"
+    assert request.research_source == "tushare"
+    assert request.force_rebuild is False
+
+
+def test_研究运行请求拒绝非_tushare_研究源():
+    """移除研究源约束时，此测试应失败。"""
+    with pytest.raises(ValidationError):
+        ResearchRunRequest(
+            start_date=date(2021, 1, 1),
+            end_date=date(2021, 12, 31),
+            research_source="akshare",
+        )
+
+
+def test_研究运行请求拒绝倒置日期范围():
+    """移除开始日期不晚于结束日期的校验时，此测试应失败。"""
+    with pytest.raises(ValidationError):
+        ResearchRunRequest(
+            start_date=date(2021, 12, 31),
+            end_date=date(2021, 1, 1),
+        )
+
+
+def test_研究运行状态枚举包含约定值():
+    """删除或改变研究运行状态值时，此测试应失败。"""
+    assert {status.value for status in ResearchRunStatus} == {
+        "queued",
+        "running",
+        "partial_success",
+        "succeeded",
+        "failed",
+        "cancelled",
+    }
+
+
+def test_研究运行阶段枚举包含约定值():
+    """删除或改变研究运行阶段值时，此测试应失败。"""
+    assert {stage.value for stage in ResearchRunStage} == {
+        "planning",
+        "loading_data",
+        "calculating_factors",
+        "writing_snapshots",
+        "summarizing",
+    }
+
+
+def test_运行详情和因子快照保留复现与进度字段():
+    """删除运行追踪或快照复现字段时，此测试应失败。"""
+    detail = ResearchRunDetail(
+        run_id="run-001",
+        strategy_version="a_share_quality_value_momentum_v1",
+        data_version="2021-12-31",
+        start_date=date(2021, 1, 1),
+        end_date=date(2021, 12, 31),
+    )
+    snapshot = FactorSnapshotResponse(
+        run_id="run-001",
+        strategy_version="a_share_quality_value_momentum_v1",
+        data_version="2021-12-31",
+        signal_date=date(2021, 12, 31),
+        symbol="000001.SZ",
+        rank=1,
+        factor_scores={"质量": 0.8},
+    )
+
+    assert detail.status is ResearchRunStatus.QUEUED
+    assert detail.stage is ResearchRunStage.PLANNING
+    assert detail.current_signal_date is None
+    assert detail.universe_mode == "transitional"
+    assert snapshot.research_source == "tushare"
+    assert snapshot.frequency.value == "monthly"
+    assert snapshot.universe_mode == "transitional"

@@ -1,7 +1,8 @@
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class RebalanceFrequency(str, Enum):
@@ -18,3 +19,66 @@ class BacktestRequest(BaseModel):
 
 class SnapshotPreviewRequest(BaseModel):
     signal_date: date
+
+
+class ResearchRunStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    PARTIAL_SUCCESS = "partial_success"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ResearchRunStage(str, Enum):
+    PLANNING = "planning"
+    LOADING_DATA = "loading_data"
+    CALCULATING_FACTORS = "calculating_factors"
+    WRITING_SNAPSHOTS = "writing_snapshots"
+    SUMMARIZING = "summarizing"
+
+
+class ResearchRunRequest(BaseModel):
+    start_date: date
+    end_date: date
+    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
+    strategy_version: str = "a_share_quality_value_momentum_v1"
+    research_source: Literal["tushare"] = "tushare"
+    force_rebuild: bool = False
+
+    @model_validator(mode="after")
+    def 校验日期范围(self) -> "ResearchRunRequest":
+        if self.start_date > self.end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        return self
+
+
+class ResearchRunDetail(BaseModel):
+    run_id: str
+    strategy_version: str
+    data_version: str
+    research_source: Literal["tushare"] = "tushare"
+    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
+    status: ResearchRunStatus = ResearchRunStatus.QUEUED
+    stage: ResearchRunStage = ResearchRunStage.PLANNING
+    start_date: date
+    end_date: date
+    total_signal_dates: int = Field(default=0, ge=0)
+    completed_signal_dates: int = Field(default=0, ge=0)
+    current_signal_date: date | None = None
+    heartbeat_at: datetime | None = None
+    error_summary: str | None = None
+    universe_mode: str = "transitional"
+
+
+class FactorSnapshotResponse(BaseModel):
+    run_id: str
+    strategy_version: str
+    data_version: str
+    research_source: Literal["tushare"] = "tushare"
+    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
+    signal_date: date
+    symbol: str
+    rank: int = Field(ge=1)
+    factor_scores: dict[str, float]
+    universe_mode: str = "transitional"
