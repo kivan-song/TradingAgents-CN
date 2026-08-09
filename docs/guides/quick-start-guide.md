@@ -265,3 +265,61 @@ A:
 ---
 
 **开始你的AI投资分析之旅！** 🚀
+
+## 批量因子研究：构建与查看候选股快照
+
+策略研究页中的候选股不再在查询时临时计算。先针对历史区间创建离线研究运行，运行会在每个调仓信号日完成后持久化全量因子排名；随后页面和 API 都只读取已构建的快照。
+
+### 1. 创建月度研究运行
+
+在“策略研究”页选择开始日期、结束日期和“月度”频率，然后点击“创建研究运行”。策略版本和研究数据源固定为：
+
+- 策略版本：`a_share_quality_value_momentum_v1`
+- 研究数据源：`tushare`
+
+也可以通过 API 创建运行：
+
+```bash
+curl -X POST http://localhost:8080/api/quant-research/research-runs \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <访问令牌>" \
+  -d '{"start_date":"2024-01-01","end_date":"2024-02-29","frequency":"monthly"}'
+```
+
+月度运行会把每个月最后一个开市日作为信号日，并把其后的第一个 A 股开市日记录为计划成交日。例如，2024-01-31 收盘后计算信号，计划于 2024-02-01 开盘成交。
+
+### 2. 查看进度和处理失败
+
+运行创建后，研究控制台会展示当前阶段、已完成/总信号日、成功和失败日期、当前信号日、心跳时间及错误摘要。API 可用于轮询同一信息：
+
+```text
+GET /api/quant-research/research-runs/{run_id}
+GET /api/quant-research/research-runs
+```
+
+单个信号日失败不会丢弃其他已完成日期；运行会以 `partial_success` 或 `failed` 结束。修复数据问题后，用户可从检查点恢复，已完成的信号日会被跳过：
+
+```text
+POST /api/quant-research/research-runs/{run_id}/resume
+```
+
+服务重启时只会将心跳超过十分钟的运行标记为失败，不会自动重跑；请由用户确认后再恢复。需要停止尚未开始的日期时，可调用：
+
+```text
+POST /api/quant-research/research-runs/{run_id}/cancel
+```
+
+### 3. 只读查看快照
+
+运行完成后，先按策略版本和数据版本取得可用的信号日，再按其中一个日期读取排名。该查询不会重新拉取行情、财务数据或计算因子；未构建的日期会返回 HTTP 404。
+
+```text
+GET /api/quant-research/snapshot-dates?strategy_version=a_share_quality_value_momentum_v1&data_version=2024-02-29
+GET /api/quant-research/snapshots?strategy_version=a_share_quality_value_momentum_v1&data_version=2024-02-29&signal_date=2024-01-31
+```
+
+兼容接口 `POST /api/quant-research/candidate-preview` 也只会读取最近一个包含该信号日的已完成快照，不会在线生成候选股。
+
+### 4. 当前股票池限制
+
+每条快照都会标记 `universe_mode="transitional"`。这表示第一版尚未完整同步历史 ST、退市等时点状态，不能将结果宣称为严格的历史点时股票池。因子输入仍按公告日不晚于信号日的口径过滤；在使用结果开展回测或实盘前，应结合该限制评估结论。
