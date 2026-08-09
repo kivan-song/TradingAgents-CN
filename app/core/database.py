@@ -364,6 +364,7 @@ async def create_database_indexes(db):
 
         financials = db["stock_financial_data"]
         await financials.create_index([("ann_date", -1)])
+        await financials.create_index([("ann_date_key", 1), ("symbol", 1)])
 
         # 研究运行的状态队列查询与版本化因子快照读写索引。
         research_runs = db["quant_research_runs"]

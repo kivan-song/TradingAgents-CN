@@ -62,6 +62,11 @@ class FinancialDataService:
                 ("report_period", -1)
             ], name="symbol_period_index", background=True)
 
+            await collection.create_index([
+                ("ann_date_key", 1),
+                ("symbol", 1),
+            ], name="announcement_symbol_index", background=True)
+
             # 5. 报告类型索引（按季报/年报筛选）
             await collection.create_index([("report_type", 1)], name="report_type_index", background=True)
 
@@ -76,7 +81,7 @@ class FinancialDataService:
     async def save_financial_data(
         self,
         symbol: str,
-        financial_data: Dict[str, Any],
+        financial_data: Dict[str, Any] | List[Dict[str, Any]],
         data_source: str,
         market: str = "CN",
         report_period: str = None,
@@ -289,7 +294,7 @@ class FinancialDataService:
     def _standardize_financial_data(
         self,
         symbol: str,
-        financial_data: Dict[str, Any],
+        financial_data: Dict[str, Any] | List[Dict[str, Any]],
         data_source: str,
         market: str,
         report_period: str = None,
@@ -298,6 +303,20 @@ class FinancialDataService:
         """标准化财务数据"""
         try:
             now = datetime.now(timezone.utc)
+
+            if isinstance(financial_data, list):
+                return [
+                    self._standardize_financial_data(
+                        symbol,
+                        item,
+                        data_source,
+                        market,
+                        item.get("report_period") or report_period,
+                        item.get("report_type") or report_type,
+                    )
+                    for item in financial_data
+                if isinstance(item, dict)
+                ]
             
             # 根据数据源进行不同的标准化处理
             if data_source == "tushare":
@@ -354,6 +373,7 @@ class FinancialDataService:
         # 确保关键字段存在
         if 'ann_date' in financial_data:
             base_data['ann_date'] = financial_data['ann_date']
+            base_data['ann_date_key'] = str(financial_data['ann_date']).replace('-', '')
 
         return base_data
     

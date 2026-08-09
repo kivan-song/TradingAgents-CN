@@ -129,20 +129,7 @@ class DataSnapshotService:
         ).to_list(None)
         financial_records = await database["stock_financial_data"].find(
             {
-                "$or": [
-                    {
-                        "ann_date": {
-                            "$regex": r"^\d{4}-\d{2}-\d{2}$",
-                            "$lte": signal_date.isoformat(),
-                        }
-                    },
-                    {
-                        "ann_date": {
-                            "$regex": r"^\d{8}$",
-                            "$lte": signal_date.strftime("%Y%m%d"),
-                        }
-                    },
-                ]
+                "ann_date_key": {"$lte": signal_date.strftime("%Y%m%d")}
             },
             {
                 "_id": 0,

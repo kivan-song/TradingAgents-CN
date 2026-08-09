@@ -1167,7 +1167,8 @@ class TushareProvider(BaseStockDataProvider):
             return 'other'
 
     async def get_financial_data_by_period(self, symbol: str, start_period: str = None,
-                                         end_period: str = None, report_type: str = "quarterly") -> Optional[List[Dict[str, Any]]]:
+                                         end_period: str = None, report_type: str = "quarterly",
+                                         request_limiter=None, request_timeout_seconds: float = 30) -> Optional[List[Dict[str, Any]]]:
         """
         按时间范围获取财务数据
 
@@ -1200,8 +1201,11 @@ class TushareProvider(BaseStockDataProvider):
             # 这里保持同一报告期合并规则，同时将每只股票的请求数固定为四次。
             async def fetch_frame(method_name: str):
                 try:
-                    return await asyncio.to_thread(
-                        getattr(self.api, method_name), **query_params
+                    if request_limiter is not None:
+                        await request_limiter.acquire()
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(getattr(self.api, method_name), **query_params),
+                        timeout=request_timeout_seconds,
                     )
                 except Exception as error:
                     self.logger.warning(f"获取 {ts_code} {method_name} 失败: {error}")
@@ -1230,13 +1234,13 @@ class TushareProvider(BaseStockDataProvider):
             balance_by_period = by_period(balance_df)
             cashflow_by_period = by_period(cashflow_df)
             indicator_by_period = by_period(indicator_df)
+            income_by_period = by_period(income_df)
 
             # 按报告期组装标准化财务数据。
             financial_data_list = []
-            for _, income_row in income_df.iterrows():
-                period = str(income_row['end_date'])
+            for period, income_row in income_by_period.items():
                 raw_data = {
-                    "income_statement": [income_row.to_dict()],
+                    "income_statement": [income_row],
                     "balance_sheet": [balance_by_period[period]] if period in balance_by_period else [],
                     "cashflow_statement": [cashflow_by_period[period]] if period in cashflow_by_period else [],
                     "financial_indicators": [indicator_by_period[period]] if period in indicator_by_period else [],

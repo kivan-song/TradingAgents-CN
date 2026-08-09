@@ -45,6 +45,46 @@ class Financials:
         return 1
 
 
+def test_historical_financial_sync_processes_a_bounded_batch_concurrently():
+    class ConcurrentProvider:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+
+        async def get_financial_data_by_period(self, symbol, start_period, end_period, request_limiter=None):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            await asyncio.sleep(0.01)
+            self.active -= 1
+            return [{"report_period": "20210331", "ann_date": "20210430"}]
+
+    task = {
+        "id": "task-concurrent",
+        "status": "queued",
+        "metadata": {
+            "symbols": ["000001", "000002", "000003", "000004"],
+            "next_symbol_index": 0,
+            "saved_records": 0,
+            "failed_symbols": [],
+        },
+        "start_date": "2021-08-13",
+        "end_date": "2026-07-31",
+    }
+    provider = ConcurrentProvider()
+    service = HistoricalFinancialSyncService(
+        task_service=FakeTasks(task),
+        provider=provider,
+        financial_service=Financials(),
+        concurrency=2,
+        requests_per_minute=1_000,
+    )
+
+    asyncio.run(service.run("task-concurrent"))
+
+    assert provider.max_active == 2
+    assert task["metadata"]["next_symbol_index"] == 4
+
+
 def test_historical_financial_sync_saves_all_symbols_and_persists_cursor():
     task = {
         "id": "task-1",
