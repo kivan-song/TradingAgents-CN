@@ -230,6 +230,18 @@ async def lifespan(app: FastAPI):
 
     await init_db()
 
+    # 研究运行只在启动时标记中断，不自动重跑，恢复必须由用户明确触发。
+    try:
+        from app.services.quant_research.research_run_service import (
+            mark_stale_research_runs,
+        )
+
+        marked_runs = await mark_stale_research_runs()
+        if marked_runs:
+            logger.warning("已将 %s 个中断的研究运行标记为失败", marked_runs)
+    except Exception as e:
+        logger.warning("标记中断的研究运行失败（已忽略）：%s", e)
+
     #  配置桥接：将统一配置写入环境变量，供 TradingAgents 核心库使用
     try:
         from app.core.config_bridge import bridge_config_to_env
