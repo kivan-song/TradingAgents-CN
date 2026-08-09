@@ -77,6 +77,7 @@ def test_load_snapshot_reads_quote_history_without_a_database_sort():
             (
                 {
                     "period": "daily",
+                    "data_source": "tushare",
                     "trade_date": {
                         "$gte": "2023-09-03",
                         "$lte": "2024-03-01",
@@ -93,6 +94,52 @@ def test_load_snapshot_reads_quote_history_without_a_database_sort():
                     "pe": 1,
                     "pb": 1,
                     "suspended": 1,
+                },
+            ),
+            {},
+        )
+    ]
+
+
+def test_load_snapshot_limits_financial_query_to_known_fields_and_signal_date():
+    signal_date = date(2024, 3, 1)
+    financials = FakeCollection([])
+    database = {
+        "stock_basic_info": FakeCollection([]),
+        "stock_daily_quotes": FakeCollection([]),
+        "stock_financial_data": financials,
+    }
+
+    asyncio.run(DataSnapshotService(database).load_snapshot(signal_date))
+
+    assert financials.find_calls == [
+        (
+            (
+                {
+                    "$or": [
+                        {
+                            "ann_date": {
+                                "$regex": r"^\d{4}-\d{2}-\d{2}$",
+                                "$lte": "2024-03-01",
+                            }
+                        },
+                        {
+                            "ann_date": {
+                                "$regex": r"^\d{8}$",
+                                "$lte": "20240301",
+                            }
+                        },
+                    ]
+                },
+                {
+                    "_id": 0,
+                    "code": 1,
+                    "symbol": 1,
+                    "ann_date": 1,
+                    "roe": 1,
+                    "n_cashflow_act": 1,
+                    "operating_cashflow": 1,
+                    "net_income": 1,
                 },
             ),
             {},

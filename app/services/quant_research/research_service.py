@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Any, Iterable
 
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
 from app.services.quant_research.factor_service import FactorService
@@ -26,7 +27,7 @@ class ResearchService:
             signal_date
         )
         universe, universe_exclusions = UniverseService.build(securities, signal_date)
-        candidates = FactorService().score(universe)[: self.get_default_strategy()["top_n"]]
+        candidates = self.score_snapshot(universe)[: self.get_default_strategy()["top_n"]]
         return {
             "signal_date": signal_date.isoformat(),
             "statistics": {
@@ -38,3 +39,12 @@ class ResearchService:
             },
             "candidates": candidates,
         }
+
+    @staticmethod
+    def score_snapshot(securities: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Score the complete eligible universe for a point-in-time snapshot."""
+        ranked = FactorService().score(securities)
+        return [
+            {**security, "rank": rank, "universe_mode": "transitional"}
+            for rank, security in enumerate(ranked, start=1)
+        ]

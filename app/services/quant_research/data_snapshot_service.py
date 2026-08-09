@@ -77,7 +77,7 @@ class DataSnapshotService:
         }
 
     async def load_snapshot(
-        self, signal_date: date
+        self, signal_date: date, research_source: str = "tushare"
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """Load a point-in-time snapshot from the application's market-data store."""
         database = self.database
@@ -93,6 +93,7 @@ class DataSnapshotService:
         quote_history = await database["stock_daily_quotes"].find(
             {
                 "period": "daily",
+                "data_source": research_source,
                 "trade_date": {
                     "$gte": lookback_start,
                     "$lte": signal_date.isoformat(),
@@ -112,7 +113,32 @@ class DataSnapshotService:
             },
         ).to_list(None)
         financial_records = await database["stock_financial_data"].find(
-            {}, {"_id": 0}
+            {
+                "$or": [
+                    {
+                        "ann_date": {
+                            "$regex": r"^\d{4}-\d{2}-\d{2}$",
+                            "$lte": signal_date.isoformat(),
+                        }
+                    },
+                    {
+                        "ann_date": {
+                            "$regex": r"^\d{8}$",
+                            "$lte": signal_date.strftime("%Y%m%d"),
+                        }
+                    },
+                ]
+            },
+            {
+                "_id": 0,
+                "code": 1,
+                "symbol": 1,
+                "ann_date": 1,
+                "roe": 1,
+                "n_cashflow_act": 1,
+                "operating_cashflow": 1,
+                "net_income": 1,
+            },
         ).to_list(None)
 
         return self.assemble_snapshot(
