@@ -34,11 +34,12 @@ async def _read_snapshot(
     strategy_version: str,
     data_version: str,
     signal_date: date,
+    limit: int | None = None,
     repository: _MongoResearchRunRepository | None = None,
 ) -> list[dict[str, Any]]:
     repository = repository or _snapshot_repository()
     candidates = await repository.get_ranked_snapshot(
-        strategy_version, data_version, signal_date
+        strategy_version, data_version, signal_date, limit=limit
     )
     if not candidates:
         raise _not_built_error()
@@ -65,7 +66,7 @@ async def _read_default_preview_snapshot(signal_date: date) -> list[dict[str, An
     )
     for run in eligible_runs:
         candidates = await repository.get_ranked_snapshot(
-            _DEFAULT_STRATEGY_VERSION, run["data_version"], signal_date
+            _DEFAULT_STRATEGY_VERSION, run["data_version"], signal_date, limit=30
         )
         if candidates:
             return candidates
@@ -150,7 +151,9 @@ async def get_snapshots(
     signal_date: date = Query(...),
     user: dict = Depends(get_current_user),
 ):
-    candidates = await _read_snapshot(strategy_version, data_version, signal_date)
+    candidates = await _read_snapshot(
+        strategy_version, data_version, signal_date, limit=100
+    )
     return ok(
         {
             "strategy_version": strategy_version,

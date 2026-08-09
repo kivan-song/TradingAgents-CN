@@ -75,8 +75,9 @@ def test_snapshot_endpoints_read_ranked_data_with_a_hard_limit(monkeypatch):
             assert (strategy_version, data_version) == ("strategy-v1", "data-v1")
             return [date(2024, 1, 31)]
 
-        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date, limit=None):
             assert (strategy_version, data_version, signal_date) == ("strategy-v1", "data-v1", date(2024, 1, 31))
+            assert limit == 100
             return [{"rank": index, "symbol": f"{index:06d}"} for index in range(1, 102)]
 
     monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: FakeRepository())
@@ -101,8 +102,9 @@ def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
                 }
             ]
 
-        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date, limit=None):
             assert data_version == "2024-01-31"
+            assert limit == 30
             return [{"rank": 1, "symbol": "600000"}] * 31
 
     async def fail_if_called(*args, **kwargs):
@@ -145,8 +147,9 @@ def test_preview_uses_latest_completed_run_version_that_contains_signal_date(mon
                 },
             ]
 
-        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date, limit=None):
             queried_versions.append(data_version)
+            assert limit == 30
             if data_version == "2024-03-31":
                 return []
             if data_version == "2024-02-29":
@@ -175,7 +178,7 @@ def test_snapshot_queries_return_404_when_the_date_is_not_built(monkeypatch):
                 }
             ]
 
-        async def get_ranked_snapshot(self, *args):
+        async def get_ranked_snapshot(self, *args, limit=None):
             return []
 
     monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: EmptyRepository())

@@ -73,12 +73,17 @@ class _MongoResearchRunRepository(SnapshotRepository):
         return sorted(_as_date(stored_date) for stored_date in stored_dates)
 
     async def get_ranked_snapshot(
-        self, strategy_version: str, data_version: str, signal_date: Any
+        self,
+        strategy_version: str,
+        data_version: str,
+        signal_date: Any,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         documents = await super().get_ranked_snapshot(
             strategy_version,
             data_version,
             _normalize_persisted_dates(signal_date),
+            limit=limit,
         )
         for document in documents:
             for field in ("signal_trade_date", "planned_execution_date"):

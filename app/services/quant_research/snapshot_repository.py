@@ -70,8 +70,16 @@ class SnapshotRepository:
         return sorted(dates)
 
     async def get_ranked_snapshot(
-        self, strategy_version: str, data_version: str, signal_date: Any
+        self,
+        strategy_version: str,
+        data_version: str,
+        signal_date: Any,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
+        ):
+            raise ValueError("limit 必须为正整数")
         cursor = self._snapshots.find(
             {
                 "strategy_version": strategy_version,
@@ -80,6 +88,8 @@ class SnapshotRepository:
                 "research_source": self.research_source,
             }
         ).sort("rank", 1)
+        if limit is not None:
+            cursor = cursor.limit(limit)
         documents = await cursor.to_list(length=None)
         return [
             {key: value for key, value in document.items() if key != "_id"}

@@ -14,6 +14,7 @@ class FakeCollection:
     def __init__(self):
         self.documents = []
         self.indexes = []
+        self.last_cursor = None
 
     async def create_index(self, keys, **kwargs):
         self.indexes.append((keys, kwargs))
@@ -47,7 +48,8 @@ class FakeCollection:
             for document in self.documents
             if all(document.get(key) == value for key, value in query.items())
         ]
-        return FakeCursor(documents)
+        self.last_cursor = FakeCursor(documents)
+        return self.last_cursor
 
 
 class FakeCursor:
@@ -56,6 +58,11 @@ class FakeCursor:
 
     def sort(self, field, direction):
         self.documents.sort(key=lambda document: document[field], reverse=direction < 0)
+        return self
+
+    def limit(self, value):
+        self.documents = self.documents[:value]
+        self.limit_value = value
         return self
 
     async def to_list(self, length=None):
@@ -119,6 +126,33 @@ def test_ranked_snapshot_is_returned_in_ascending_rank_order():
             "strategy-v1", "data-v1", date(2024, 1, 31)
         )
 
+        assert [snapshot["rank"] for snapshot in snapshots] == [1, 2]
+
+    asyncio.run(scenario())
+
+
+def test_ranked_snapshot_limit_is_pushed_down_to_the_database_cursor():
+    async def scenario():
+        database = FakeDatabase()
+        repository = SnapshotRepository(database)
+        base = {
+            "strategy_version": "strategy-v1",
+            "data_version": "data-v1",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "universe_mode": "transitional",
+            "factor_scores": {},
+        }
+        await repository.upsert_snapshots(
+            [{**base, "symbol": f"60000{rank}", "rank": rank} for rank in range(1, 4)]
+        )
+
+        snapshots = await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v1", date(2024, 1, 31), limit=2
+        )
+
+        cursor = database["quant_research_factor_snapshots"].last_cursor
+        assert cursor.limit_value == 2
         assert [snapshot["rank"] for snapshot in snapshots] == [1, 2]
 
     asyncio.run(scenario())
