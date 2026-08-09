@@ -36,6 +36,34 @@ class ResearchRunRecord(dict):
 class _MongoResearchRunRepository(SnapshotRepository):
     """为既有快照仓储补充运行查询能力。"""
 
+    async def create_run(self, run: Mapping[str, Any] | Any) -> str:
+        return await super().create_run(_normalize_persisted_dates(run))
+
+    async def update_run(self, run_id: str, updates: Mapping[str, Any]) -> bool:
+        return await super().update_run(
+            run_id, _normalize_persisted_dates(updates)
+        )
+
+    async def update_run_if_not_cancelled(
+        self, run_id: str, updates: Mapping[str, Any]
+    ) -> bool:
+        document = _normalize_persisted_dates(updates)
+        self._require_tushare(document)
+        document["research_source"] = self.research_source
+        document["updated_at"] = datetime.now(timezone.utc)
+        result = await self._runs.update_one(
+            {"run_id": run_id, "cancel_requested": {"$ne": True}},
+            {"$set": document},
+        )
+        return result.matched_count == 1
+
+    async def upsert_snapshots(
+        self, snapshots: list[Mapping[str, Any] | Any]
+    ) -> int:
+        return await super().upsert_snapshots(
+            [_normalize_persisted_dates(snapshot) for snapshot in snapshots]
+        )
+
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         document = await self._runs.find_one({"run_id": run_id}, {"_id": 0})
         return dict(document) if document is not None else None
@@ -350,17 +378,30 @@ class ResearchRunService:
             status = ResearchRunStatus.PARTIAL_SUCCESS
         else:
             status = ResearchRunStatus.FAILED
-        await self.repository.update_run(
-            run_id,
-            {
-                "status": status.value,
-                "stage": ResearchRunStage.SUMMARIZING.value,
-                "completed_signal_dates": completed,
-                "current_signal_date": None,
-                "heartbeat_at": self._now(),
-                "finished_at": self._now(),
-            },
+        updates = {
+            "status": status.value,
+            "stage": ResearchRunStage.SUMMARIZING.value,
+            "completed_signal_dates": completed,
+            "current_signal_date": None,
+            "heartbeat_at": self._now(),
+            "finished_at": self._now(),
+        }
+        conditional_update = getattr(
+            self.repository, "update_run_if_not_cancelled", None
         )
+        if conditional_update is None:
+            latest = await self._require_run(run_id)
+            if latest.get("cancel_requested"):
+                await self._mark_cancelled(run_id)
+                return
+            await self.repository.update_run(run_id, updates)
+            latest = await self._require_run(run_id)
+            if latest.get("cancel_requested"):
+                await self._mark_cancelled(run_id)
+            return
+        updated = await conditional_update(run_id, updates)
+        if not updated:
+            await self._mark_cancelled(run_id)
 
     @staticmethod
     def _build_snapshots(
@@ -433,3 +474,21 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _normalize_persisted_dates(value: Any) -> Any:
+    """在 Mongo 仓储边界将 BSON 不支持的 date 统一为 ISO 字符串。"""
+
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {
+            key: _normalize_persisted_dates(item) for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalize_persisted_dates(item) for item in value]
+    if hasattr(value, "model_dump"):
+        return _normalize_persisted_dates(value.model_dump(mode="python"))
+    return value

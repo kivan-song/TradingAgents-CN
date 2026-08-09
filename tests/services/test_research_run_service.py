@@ -1,11 +1,15 @@
 import asyncio
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from bson import BSON
 
 from app.models.quant_research import ResearchRunRequest, ResearchRunStatus
 from app.services.quant_research.research_calendar_service import RebalancePlan
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
+    _MongoResearchRunRepository,
     execute_research_run,
 )
 
@@ -24,6 +28,7 @@ class FakeRepository:
         self.snapshots = []
         self.update_history = []
         self.cancel_after_snapshot_writes = None
+        self.cancel_during_finalize = False
         self.snapshot_writes = 0
 
     async def create_run(self, run):
@@ -32,6 +37,17 @@ class FakeRepository:
         return document["run_id"]
 
     async def update_run(self, run_id, updates):
+        terminal_statuses = {
+            ResearchRunStatus.SUCCEEDED,
+            ResearchRunStatus.PARTIAL_SUCCESS,
+            ResearchRunStatus.FAILED,
+        }
+        if (
+            self.cancel_during_finalize
+            and updates.get("status") in terminal_statuses
+            and "finished_at" in updates
+        ):
+            self._inject_finalize_cancel(run_id)
         self.runs[run_id].update(deepcopy(dict(updates)))
         self.update_history.append((run_id, deepcopy(dict(updates))))
         return True
@@ -49,6 +65,46 @@ class FakeRepository:
         if self.snapshot_writes == self.cancel_after_snapshot_writes:
             next(iter(self.runs.values()))["cancel_requested"] = True
         return len(snapshots)
+
+    async def update_run_if_not_cancelled(self, run_id, updates):
+        if self.cancel_during_finalize:
+            self._inject_finalize_cancel(run_id)
+        if self.runs[run_id].get("cancel_requested"):
+            return False
+        return await self.update_run(run_id, updates)
+
+    def _inject_finalize_cancel(self, run_id):
+        self.cancel_during_finalize = False
+        self.runs[run_id].update(
+            {
+                "cancel_requested": True,
+                "status": ResearchRunStatus.CANCELLED,
+            }
+        )
+
+
+class BsonCheckingCollection:
+    def __init__(self):
+        self.inserted = []
+        self.updated = []
+
+    async def insert_one(self, document):
+        BSON.encode(document)
+        self.inserted.append(deepcopy(document))
+        return SimpleNamespace()
+
+    async def update_one(self, query, update, upsert=False):
+        BSON.encode(query)
+        BSON.encode(update)
+        self.updated.append((deepcopy(query), deepcopy(update), upsert))
+        return SimpleNamespace(matched_count=1)
+
+
+class BsonCheckingDatabase(dict):
+    def __missing__(self, key):
+        collection = BsonCheckingCollection()
+        self[key] = collection
+        return collection
 
 
 class FakeSnapshotService:
@@ -170,6 +226,71 @@ def test_submit_persists_all_plans_and_schedules_only_run_id():
     asyncio.run(scenario())
 
 
+def test_default_mongo_repository_encodes_all_persisted_dates_as_iso_strings():
+    """若运行、进度或快照日期以 BSON 不支持的 date 写入，此测试应失败。"""
+
+    async def scenario():
+        database = BsonCheckingDatabase()
+        repository = _MongoResearchRunRepository(database)
+
+        await repository.create_run(
+            {
+                "run_id": "run-bson",
+                "research_source": "tushare",
+                "start_date": date(2024, 1, 1),
+                "end_date": date(2024, 2, 29),
+                "plans": [
+                    {
+                        "signal_date": date(2024, 1, 31),
+                        "execution_date": date(2024, 2, 1),
+                    }
+                ],
+            }
+        )
+        await repository.update_run(
+            "run-bson", {"current_signal_date": date(2024, 1, 31)}
+        )
+        assert await repository.update_run_if_not_cancelled(
+            "run-bson", {"finished_at": datetime(2024, 2, 29, tzinfo=timezone.utc)}
+        )
+        await repository.upsert_snapshots(
+            [
+                {
+                    "strategy_version": "strategy-v1",
+                    "data_version": "data-v1",
+                    "research_source": "tushare",
+                    "signal_trade_date": date(2024, 1, 31),
+                    "planned_execution_date": date(2024, 2, 1),
+                    "symbol": "600000",
+                    "universe_mode": "transitional",
+                    "rank": 1,
+                }
+            ]
+        )
+
+        inserted_run = database["quant_research_runs"].inserted[0]
+        assert inserted_run["start_date"] == "2024-01-01"
+        assert inserted_run["end_date"] == "2024-02-29"
+        assert inserted_run["plans"] == [
+            {"signal_date": "2024-01-31", "execution_date": "2024-02-01"}
+        ]
+        progress_update = database["quant_research_runs"].updated[0][1]["$set"]
+        assert progress_update["current_signal_date"] == "2024-01-31"
+        conditional_update = database["quant_research_runs"].updated[1]
+        assert conditional_update[0] == {
+            "run_id": "run-bson",
+            "cancel_requested": {"$ne": True},
+        }
+        assert conditional_update[1]["$set"]["finished_at"] == datetime(
+            2024, 2, 29, tzinfo=timezone.utc
+        )
+        snapshot_update = database["quant_research_factor_snapshots"].updated[0]
+        assert snapshot_update[0]["signal_trade_date"] == "2024-01-31"
+        assert snapshot_update[1]["$set"]["planned_execution_date"] == "2024-02-01"
+
+    asyncio.run(scenario())
+
+
 def test_execute_writes_a_checkpoint_after_each_signal_date():
     """若某个成功信号日不写检查点、心跳或全量快照，此测试应失败。"""
 
@@ -263,6 +384,22 @@ def test_cancel_during_the_last_signal_date_is_not_overwritten_by_summary():
             date(2024, 1, 31),
             date(2024, 2, 29),
         ]
+
+    asyncio.run(scenario())
+
+
+def test_cancel_between_final_read_and_status_write_wins_atomically():
+    """若最终读取后到状态写入前的取消仍被汇总覆盖，此测试应失败。"""
+
+    async def scenario():
+        service, repository, _, _ = make_service()
+        repository.cancel_during_finalize = True
+        run = await service.submit(make_request())
+
+        saved = await service.execute(run.run_id)
+
+        assert saved.cancel_requested is True
+        assert saved.status == ResearchRunStatus.CANCELLED
 
     asyncio.run(scenario())
 
