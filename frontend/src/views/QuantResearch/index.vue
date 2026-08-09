@@ -142,9 +142,9 @@
             >{{ currentRun.completed_signal_dates }} /
             {{ currentRun.total_signal_dates }}</el-descriptions-item
           >
-          <el-descriptions-item label="成功 / 失败 / 跳过"
-            >{{ currentRun.completed_signal_dates }} / {{ failedCount }} /
-            {{ skippedCount }}</el-descriptions-item
+          <el-descriptions-item label="成功 / 失败 / 跳过 / 待处理"
+            >{{ runCounters.completed }} / {{ runCounters.failed }} /
+            {{ runCounters.skipped }} / {{ runCounters.pending }}</el-descriptions-item
           >
           <el-descriptions-item label="当前信号日">{{
             currentRun.current_signal_date || '-'
@@ -232,6 +232,7 @@ import {
   type ResearchRunRequest,
   type ResearchRunStatus
 } from '@/api/quantResearch'
+import { getResearchRunCounters } from '@/utils/quantResearchProgress'
 
 const strategy = ref<Record<string, any> | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
@@ -262,15 +263,8 @@ const canCreateRun = computed(() =>
       runForm.value.start_date <= runForm.value.end_date
   )
 )
-const failedCount = computed(() => currentRun.value?.failed_signal_dates?.length || 0)
-const skippedCount = computed(() =>
-  Math.max(
-    0,
-    (currentRun.value?.total_signal_dates || 0) -
-      (currentRun.value?.completed_signal_dates || 0) -
-      failedCount.value
-  )
-)
+const runCounters = computed(() => getResearchRunCounters(currentRun.value))
+const failedCount = computed(() => runCounters.value.failed)
 const progressPercent = computed(() =>
   currentRun.value?.total_signal_dates
     ? Math.round(
@@ -302,10 +296,7 @@ const estimatedRemaining = computed(() => {
   if (!run || run.completed_signal_dates <= 0 || !run.total_signal_dates || !run.created_at)
     return '暂无足够进度估算'
   const elapsed = Date.now() - new Date(run.created_at).getTime()
-  const remaining = Math.max(
-    0,
-    run.total_signal_dates - run.completed_signal_dates - failedCount.value
-  )
+  const remaining = runCounters.value.pending
   const milliseconds = Math.max(0, (elapsed / run.completed_signal_dates) * remaining)
   return `约 ${Math.ceil(milliseconds / 60000)} 分钟（按当前平均耗时）`
 })
@@ -424,6 +415,7 @@ const cancelRun = async () => {
   currentRun.value = response.data
   runs.value = runs.value.map(run => (run.run_id === response.data.run_id ? response.data : run))
   stopPolling()
+  await refreshSnapshotDates()
   ElMessage.success('已请求取消研究运行。')
 }
 const loadSnapshots = async () => {

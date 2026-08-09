@@ -54,6 +54,7 @@ export interface ResearchRunDetail {
   total_signal_dates: number
   completed_signal_dates: number
   failed_signal_dates?: Array<{ signal_date: string; error: string }>
+  skipped_signal_dates?: Array<{ signal_date: string; reason?: string }>
   current_signal_date: string | null
   heartbeat_at: string | null
   error_summary: string | null
