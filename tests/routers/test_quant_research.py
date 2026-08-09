@@ -1,11 +1,21 @@
 import asyncio
 from datetime import date
 
-from app.models.quant_research import SnapshotPreviewRequest
+import pytest
+from fastapi import HTTPException
+
+from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
 from app.routers.quant_research import (
+    cancel_research_run,
+    create_research_run,
+    get_research_run,
+    list_research_runs,
+    get_snapshot_dates,
+    get_snapshots,
     get_data_status,
     get_strategy,
     preview_candidates,
+    resume_research_run,
     router,
 )
 
@@ -31,19 +41,87 @@ def test_data_status_endpoint_returns_service_status(monkeypatch):
     assert response["data"] == {"ready": True, "daily_quotes_count": 1_000}
 
 
-def test_preview_endpoint_returns_research_candidates(monkeypatch):
-    async def fake_preview(self, signal_date):
-        return {"signal_date": signal_date.isoformat(), "candidates": [{"code": "600000"}]}
+def test_research_run_endpoints_delegate_to_run_service(monkeypatch):
+    class FakeRunService:
+        async def submit(self, request):
+            assert request.research_source == "tushare"
+            return {"run_id": "run-1", "status": "queued"}
 
-    monkeypatch.setattr(
-        "app.routers.quant_research.ResearchService.preview_candidates", fake_preview
-    )
+        async def list_runs(self):
+            return [{"run_id": "run-1"}]
+
+        async def get(self, run_id):
+            return {"run_id": run_id}
+
+        async def resume(self, run_id):
+            return {"run_id": run_id, "status": "running"}
+
+        async def cancel(self, run_id):
+            return {"run_id": run_id, "status": "cancelled"}
+
+    monkeypatch.setattr("app.routers.quant_research.ResearchRunService", FakeRunService)
+    request = ResearchRunRequest(start_date=date(2024, 1, 1), end_date=date(2024, 1, 31))
+
+    assert asyncio.run(create_research_run(request, {"id": "user-1"}))["data"]["run_id"] == "run-1"
+    assert asyncio.run(list_research_runs({"id": "user-1"}))["data"][0]["run_id"] == "run-1"
+    assert asyncio.run(get_research_run("run-1", {"id": "user-1"}))["data"]["run_id"] == "run-1"
+    assert asyncio.run(resume_research_run("run-1", {"id": "user-1"}))["data"]["status"] == "running"
+    assert asyncio.run(cancel_research_run("run-1", {"id": "user-1"}))["data"]["status"] == "cancelled"
+
+
+def test_snapshot_endpoints_read_ranked_data_with_a_hard_limit(monkeypatch):
+    class FakeRepository:
+        async def list_snapshot_dates(self, strategy_version, data_version):
+            assert (strategy_version, data_version) == ("strategy-v1", "data-v1")
+            return [date(2024, 1, 31)]
+
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+            assert (strategy_version, data_version, signal_date) == ("strategy-v1", "data-v1", date(2024, 1, 31))
+            return [{"rank": index, "symbol": f"{index:06d}"} for index in range(1, 102)]
+
+    monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: FakeRepository())
+
+    dates = asyncio.run(get_snapshot_dates("strategy-v1", "data-v1", {"id": "user-1"}))
+    snapshots = asyncio.run(get_snapshots("strategy-v1", "data-v1", date(2024, 1, 31), {"id": "user-1"}))
+
+    assert dates["data"]["signal_dates"] == [date(2024, 1, 31)]
+    assert len(snapshots["data"]["candidates"]) == 100
+    assert snapshots["data"]["candidates"][0]["rank"] == 1
+
+
+def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
+    class FakeRepository:
+        async def get_ranked_snapshot(self, strategy_version, data_version, signal_date):
+            return [{"rank": 1, "symbol": "600000"}] * 31
+
+    async def fail_if_called(*args, **kwargs):
+        raise AssertionError("预览接口不得现场计算")
+
+    monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: FakeRepository())
+    monkeypatch.setattr("app.routers.quant_research.DataSnapshotService.load_snapshot", fail_if_called)
 
     response = asyncio.run(
-        preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 3, 1)), {"id": "user-1"})
+        preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 1, 31)), {"id": "user-1"})
     )
 
-    assert response["data"]["candidates"] == [{"code": "600000"}]
+    assert len(response["data"]["candidates"]) == 30
+    assert response["data"]["candidates"][0]["rank"] == 1
+
+
+def test_snapshot_queries_return_404_when_the_date_is_not_built(monkeypatch):
+    class EmptyRepository:
+        async def get_ranked_snapshot(self, *args):
+            return []
+
+    monkeypatch.setattr("app.routers.quant_research._snapshot_repository", lambda: EmptyRepository())
+
+    with pytest.raises(HTTPException, match="该日期尚未构建因子快照") as preview_error:
+        asyncio.run(preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 1, 31)), {"id": "user-1"}))
+    with pytest.raises(HTTPException, match="该日期尚未构建因子快照") as snapshot_error:
+        asyncio.run(get_snapshots("strategy-v1", "data-v1", date(2024, 1, 31), {"id": "user-1"}))
+
+    assert preview_error.value.status_code == 404
+    assert snapshot_error.value.status_code == 404
 
 
 def test_router_does_not_expose_legacy_two_step_research_sync_endpoints():
