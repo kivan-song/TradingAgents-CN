@@ -1,7 +1,9 @@
+import asyncio
 from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from app.core.response import ok
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
@@ -12,10 +14,48 @@ from app.services.quant_research.research_run_service import (
     _MongoResearchRunRepository,
 )
 from app.services.quant_research.research_service import ResearchService
+from app.services.quant_research.sync_task_service import ResearchSyncTaskService
+from app.services.quant_research.historical_financial_sync_service import HistoricalFinancialSyncService
 
 
 router = APIRouter(prefix="/quant-research", tags=["quant-research"])
 _DEFAULT_STRATEGY_VERSION = "a_share_quality_value_momentum_v1"
+_historical_financial_jobs: dict[str, asyncio.Task] = {}
+
+
+class HistoricalFinancialSyncRequest(BaseModel):
+    """指定研究区间并回填其可用的季度财务报告。"""
+
+    start_date: date
+    end_date: date
+    symbols: list[str] | None = Field(default=None, max_length=6000)
+
+
+async def _research_symbols(symbols: list[str] | None) -> list[str]:
+    if symbols:
+        return sorted({str(symbol).split(".")[0].zfill(6) for symbol in symbols})
+    from app.core.database import get_mongo_db
+
+    cursor = get_mongo_db()["stock_basic_info"].find(
+        {"$or": [{"market_info.market": "CN"}, {"category": "stock_cn"}]},
+        {"_id": 0, "code": 1, "symbol": 1},
+    )
+    return sorted(
+        {
+            str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6)
+            async for row in cursor
+            if row.get("code") or row.get("symbol")
+        }
+    )
+
+
+def _start_historical_financial_job(task_id: str) -> None:
+    existing = _historical_financial_jobs.get(task_id)
+    if existing and not existing.done():
+        return
+    job = asyncio.create_task(HistoricalFinancialSyncService().run(task_id))
+    _historical_financial_jobs[task_id] = job
+    job.add_done_callback(lambda _job: _historical_financial_jobs.pop(task_id, None))
 
 
 def _snapshot_repository() -> _MongoResearchRunRepository:
@@ -81,6 +121,55 @@ async def get_strategy(user: dict = Depends(get_current_user)):
 @router.get("/data-status")
 async def get_data_status(user: dict = Depends(get_current_user)):
     return ok(await DataSnapshotService().get_data_status())
+
+
+@router.post("/historical-financial-sync")
+async def start_historical_financial_sync(
+    request: HistoricalFinancialSyncRequest, user: dict = Depends(get_current_user)
+):
+    if request.end_date < request.start_date:
+        raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
+    symbols = await _research_symbols(request.symbols)
+    if not symbols:
+        raise HTTPException(status_code=422, detail="没有可同步的 A 股股票")
+    task = await ResearchSyncTaskService().create_task(
+        "historical_financials",
+        str(user["id"]),
+        request.start_date.isoformat(),
+        request.end_date.isoformat(),
+        metadata={
+            "symbols": symbols,
+            "next_symbol_index": 0,
+            "saved_records": 0,
+            "failed_symbols": [],
+            "financial_start_period": f"{request.start_date.year}0101",
+        },
+    )
+    _start_historical_financial_job(task["id"])
+    return ok(task)
+
+
+@router.get("/historical-financial-sync/{task_id}")
+async def get_historical_financial_sync(
+    task_id: str, user: dict = Depends(get_current_user)
+):
+    task = await ResearchSyncTaskService().get_task(task_id, str(user["id"]))
+    if task is None or task.get("kind") != "historical_financials":
+        raise HTTPException(status_code=404, detail="历史财务同步任务不存在")
+    return ok(task)
+
+
+@router.post("/historical-financial-sync/{task_id}/resume")
+async def resume_historical_financial_sync(
+    task_id: str, user: dict = Depends(get_current_user)
+):
+    task = await ResearchSyncTaskService().get_task(task_id, str(user["id"]))
+    if task is None or task.get("kind") != "historical_financials":
+        raise HTTPException(status_code=404, detail="历史财务同步任务不存在")
+    if task["status"] == "completed":
+        return ok(task)
+    _start_historical_financial_job(task_id)
+    return ok(task)
 
 
 @router.post("/candidate-preview")

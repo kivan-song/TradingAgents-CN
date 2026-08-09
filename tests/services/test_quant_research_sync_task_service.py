@@ -72,3 +72,23 @@ def test_get_task_removes_mongodb_internal_identifier():
     found = asyncio.run(service.get_task(task["id"], "user-1"))
 
     assert "_id" not in found
+
+
+def test_public_task_status_does_not_return_resume_symbol_list():
+    collection = FakeTasks()
+    service = ResearchSyncTaskService(collection=collection, redis=FakeRedis())
+    task = asyncio.run(
+        service.create_task(
+            "historical_financials",
+            "user-1",
+            "2021-01-01",
+            "2021-12-31",
+            metadata={"symbols": ["000001", "000002"]},
+        )
+    )
+
+    public_task = asyncio.run(service.get_task(task["id"], "user-1"))
+    internal_task = asyncio.run(service.get_task_by_id(task["id"]))
+
+    assert public_task["metadata"] == {"symbol_count": 2}
+    assert internal_task["metadata"]["symbols"] == ["000001", "000002"]

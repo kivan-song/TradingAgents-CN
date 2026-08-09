@@ -1195,34 +1195,60 @@ class TushareProvider(BaseStockDataProvider):
             if end_period:
                 query_params['end_date'] = end_period
 
-            # 获取利润表数据作为主要数据源
-            income_df = await asyncio.to_thread(
-                self.api.income,
-                **query_params
-            )
+            # 一次获取完整区间的四张表。此前每个报告期都会再调用
+            # get_financial_data，五年研究区间会放大成数十万次请求。
+            # 这里保持同一报告期合并规则，同时将每只股票的请求数固定为四次。
+            async def fetch_frame(method_name: str):
+                try:
+                    return await asyncio.to_thread(
+                        getattr(self.api, method_name), **query_params
+                    )
+                except Exception as error:
+                    self.logger.warning(f"获取 {ts_code} {method_name} 失败: {error}")
+                    return None
+
+            income_df = await fetch_frame("income")
 
             if income_df is None or income_df.empty:
                 self.logger.warning(f"⚠️ {ts_code} 指定期间无财务数据")
                 return None
 
-            # 按报告期分组获取完整财务数据
+            balance_df = await fetch_frame("balancesheet")
+            cashflow_df = await fetch_frame("cashflow")
+            indicator_df = await fetch_frame("fina_indicator")
+
+            def by_period(frame):
+                if frame is None or frame.empty or "end_date" not in frame.columns:
+                    return {}
+                # 同一报告期可能存在不同披露版本，按返回顺序保留最新记录。
+                result = {}
+                for row in frame.to_dict("records"):
+                    if row.get("end_date"):
+                        result.setdefault(str(row["end_date"]), row)
+                return result
+
+            balance_by_period = by_period(balance_df)
+            cashflow_by_period = by_period(cashflow_df)
+            indicator_by_period = by_period(indicator_df)
+
+            # 按报告期组装标准化财务数据。
             financial_data_list = []
-
             for _, income_row in income_df.iterrows():
-                period = income_row['end_date']
-
-                # 获取该期间的完整财务数据
-                period_data = await self.get_financial_data(
-                    symbol=symbol,
-                    period=period,
-                    limit=1
+                period = str(income_row['end_date'])
+                raw_data = {
+                    "income_statement": [income_row.to_dict()],
+                    "balance_sheet": [balance_by_period[period]] if period in balance_by_period else [],
+                    "cashflow_statement": [cashflow_by_period[period]] if period in cashflow_by_period else [],
+                    "financial_indicators": [indicator_by_period[period]] if period in indicator_by_period else [],
+                }
+                period_data = self._standardize_tushare_financial_data(
+                    raw_data, ts_code
                 )
-
                 if period_data:
                     financial_data_list.append(period_data)
 
-                # API限流
-                await asyncio.sleep(0.1)
+            # 控制不同股票间请求节奏，避免批量回填触发接口限流。
+            await asyncio.sleep(0.1)
 
             self.logger.info(f"✅ {ts_code} 按期间获取财务数据完成: {len(financial_data_list)} 个报告期")
             return financial_data_list

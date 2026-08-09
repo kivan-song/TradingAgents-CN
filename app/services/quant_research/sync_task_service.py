@@ -14,7 +14,14 @@ class ResearchSyncTaskService:
         self.collection = collection
         self.redis = redis
 
-    async def create_task(self, kind: str, user_id: str, start_date: str, end_date: str) -> dict:
+    async def create_task(
+        self,
+        kind: str,
+        user_id: str,
+        start_date: str,
+        end_date: str,
+        metadata: dict | None = None,
+    ) -> dict:
         collection = self._collection()
         now = now_tz()
         task = {
@@ -29,6 +36,7 @@ class ResearchSyncTaskService:
             "total_count": 0,
             "message": "等待启动",
             "error": None,
+            "metadata": metadata or {},
             "created_at": now,
             "started_at": None,
             "completed_at": None,
@@ -41,7 +49,12 @@ class ResearchSyncTaskService:
         return await self._update(task_id, {"status": "running", "message": "正在准备数据"})
 
     async def update_progress(
-        self, task_id: str, processed_count: int, total_count: int, message: str
+        self,
+        task_id: str,
+        processed_count: int,
+        total_count: int,
+        message: str,
+        metadata: dict | None = None,
     ) -> dict | None:
         progress = 0 if total_count == 0 else min(100, round(processed_count / total_count * 100))
         task = await self._update(
@@ -52,6 +65,7 @@ class ResearchSyncTaskService:
                 "total_count": total_count,
                 "progress": progress,
                 "message": message,
+                **({"metadata": metadata} if metadata is not None else {}),
             },
         )
         if task:
@@ -80,6 +94,12 @@ class ResearchSyncTaskService:
 
     async def get_task(self, task_id: str, user_id: str) -> dict | None:
         return self._public(await self._collection().find_one({"id": task_id, "user_id": user_id}))
+
+    async def get_task_by_id(self, task_id: str) -> dict | None:
+        task = await self._collection().find_one({"id": task_id})
+        if task is None:
+            return None
+        return {key: value for key, value in task.items() if key != "_id"}
 
     async def get_recent_tasks(self, user_id: str, limit: int = 10) -> list[dict]:
         cursor = self._collection().find({"user_id": user_id}).sort("created_at", -1).limit(limit)
@@ -124,4 +144,11 @@ class ResearchSyncTaskService:
     def _public(task: dict | None) -> dict | None:
         if task is None:
             return None
-        return {key: value for key, value in task.items() if key != "_id"}
+        result = {key: value for key, value in task.items() if key != "_id"}
+        # 股票清单用于服务端续跑，不应随状态轮询反复返回数千项。
+        metadata = result.get("metadata")
+        if isinstance(metadata, dict) and "symbols" in metadata:
+            metadata = dict(metadata)
+            metadata["symbol_count"] = len(metadata.pop("symbols"))
+            result["metadata"] = metadata
+        return result
