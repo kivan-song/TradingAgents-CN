@@ -2,7 +2,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class RebalanceFrequency(str, Enum):
@@ -39,6 +39,8 @@ class ResearchRunStage(str, Enum):
 
 
 class ResearchRunRequest(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
     start_date: date
     end_date: date
     frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
@@ -54,6 +56,8 @@ class ResearchRunRequest(BaseModel):
 
 
 class ResearchRunDetail(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
     run_id: str
     strategy_version: str
     data_version: str
@@ -72,6 +76,8 @@ class ResearchRunDetail(BaseModel):
 
 
 class FactorSnapshotResponse(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
     run_id: str
     strategy_version: str
     data_version: str

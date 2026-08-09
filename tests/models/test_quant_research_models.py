@@ -93,3 +93,36 @@ def test_运行详情和因子快照保留复现与进度字段():
     assert snapshot.research_source == "tushare"
     assert snapshot.frequency.value == "monthly"
     assert snapshot.universe_mode == "transitional"
+
+
+@pytest.mark.parametrize(
+    "model_factory",
+    [
+        lambda: ResearchRunRequest(
+            start_date=date(2021, 1, 1), end_date=date(2021, 12, 31)
+        ),
+        lambda: ResearchRunDetail(
+            run_id="run-001",
+            strategy_version="a_share_quality_value_momentum_v1",
+            data_version="2021-12-31",
+            start_date=date(2021, 1, 1),
+            end_date=date(2021, 12, 31),
+        ),
+        lambda: FactorSnapshotResponse(
+            run_id="run-001",
+            strategy_version="a_share_quality_value_momentum_v1",
+            data_version="2021-12-31",
+            signal_date=date(2021, 12, 31),
+            symbol="000001.SZ",
+            rank=1,
+            factor_scores={"质量": 0.8},
+        ),
+    ],
+    ids=["运行请求", "运行详情", "因子快照"],
+)
+def test_研究源不能在构造后改为非_tushare_来源(model_factory):
+    """移除赋值校验时，此测试应失败。"""
+    model = model_factory()
+
+    with pytest.raises(ValidationError):
+        model.research_source = "akshare"
