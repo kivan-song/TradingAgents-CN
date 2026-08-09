@@ -124,6 +124,50 @@ def test_ranked_snapshot_is_returned_in_ascending_rank_order():
     asyncio.run(scenario())
 
 
+def test_snapshot_reads_exclude_records_from_non_tushare_sources():
+    async def scenario():
+        database = FakeDatabase()
+        repository = SnapshotRepository(database)
+        tushare_snapshot = {
+            "strategy_version": "strategy-v1",
+            "data_version": "data-v1",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "universe_mode": "all_a_share",
+            "factor_scores": {"quality": 0.8},
+            "symbol": "600000.SH",
+            "rank": 1,
+        }
+        await repository.upsert_snapshots([tushare_snapshot])
+        database["quant_research_factor_snapshots"].documents.extend(
+            [
+                {
+                    **tushare_snapshot,
+                    "research_source": "akshare",
+                    "signal_trade_date": date(2024, 1, 31),
+                    "symbol": "600001.SH",
+                    "rank": 0,
+                },
+                {
+                    **tushare_snapshot,
+                    "research_source": "akshare",
+                    "signal_trade_date": date(2024, 2, 29),
+                    "symbol": "600002.SH",
+                },
+            ]
+        )
+
+        assert await repository.list_snapshot_dates("strategy-v1", "data-v1") == [
+            date(2024, 1, 31)
+        ]
+        snapshots = await repository.get_ranked_snapshot(
+            "strategy-v1", "data-v1", date(2024, 1, 31)
+        )
+        assert [snapshot["symbol"] for snapshot in snapshots] == ["600000.SH"]
+
+    asyncio.run(scenario())
+
+
 def test_database_creates_versioned_snapshot_and_run_indexes():
     from app.core.database import create_database_indexes
 

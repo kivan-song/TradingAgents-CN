@@ -61,7 +61,11 @@ class SnapshotRepository:
     ) -> list[Any]:
         dates = await self._snapshots.distinct(
             "signal_trade_date",
-            {"strategy_version": strategy_version, "data_version": data_version},
+            {
+                "strategy_version": strategy_version,
+                "data_version": data_version,
+                "research_source": self.research_source,
+            },
         )
         return sorted(dates)
 
@@ -73,6 +77,7 @@ class SnapshotRepository:
                 "strategy_version": strategy_version,
                 "data_version": data_version,
                 "signal_trade_date": signal_date,
+                "research_source": self.research_source,
             }
         ).sort("rank", 1)
         documents = await cursor.to_list(length=None)

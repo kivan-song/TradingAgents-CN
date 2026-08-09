@@ -34,10 +34,12 @@ class ResearchCalendarService:
             raise ValueError("start_date must not be after end_date")
 
         rebalance_frequency = RebalanceFrequency(frequency)
-        signal_days = [
-            day for day in self._trading_days if start_date <= day <= end_date
+        period_end_days = self._last_open_day_by_period(
+            self._trading_days, rebalance_frequency
+        )
+        candidates = [
+            day for day in period_end_days if start_date <= day <= end_date
         ]
-        candidates = self._last_open_day_by_period(signal_days, rebalance_frequency)
         plans: list[RebalancePlan] = []
         for signal_date in candidates:
             execution_date = next(

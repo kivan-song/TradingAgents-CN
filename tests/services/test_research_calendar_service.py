@@ -39,3 +39,39 @@ def test_weekly_plan_uses_last_open_session_and_omits_signal_without_execution()
     assert [(plan.signal_date, plan.execution_date) for plan in plans] == [
         (date(2024, 1, 5), date(2024, 1, 8))
     ]
+
+
+def test_monthly_plan_ignores_month_truncated_by_query_end_date():
+    service = ResearchCalendarService(
+        [
+            date(2024, 1, 29),
+            date(2024, 1, 30),
+            date(2024, 1, 31),
+            date(2024, 2, 1),
+        ]
+    )
+
+    plans = service.plan_rebalances(
+        date(2024, 1, 1), date(2024, 1, 30), RebalanceFrequency.MONTHLY
+    )
+
+    assert plans == []
+
+
+def test_weekly_plan_ignores_week_truncated_by_query_end_date():
+    service = ResearchCalendarService(
+        [
+            date(2024, 1, 8),
+            date(2024, 1, 9),
+            date(2024, 1, 10),
+            date(2024, 1, 11),
+            date(2024, 1, 12),
+            date(2024, 1, 15),
+        ]
+    )
+
+    plans = service.plan_rebalances(
+        date(2024, 1, 8), date(2024, 1, 10), RebalanceFrequency.WEEKLY
+    )
+
+    assert plans == []
