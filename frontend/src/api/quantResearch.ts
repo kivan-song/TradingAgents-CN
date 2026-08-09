@@ -1,5 +1,20 @@
 import { ApiClient } from './request'
 
+export type RebalanceFrequency = 'weekly' | 'monthly'
+export type ResearchRunStatus =
+  | 'queued'
+  | 'running'
+  | 'partial_success'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+export type ResearchRunStage =
+  | 'planning'
+  | 'loading_data'
+  | 'calculating_factors'
+  | 'writing_snapshots'
+  | 'summarizing'
+
 export interface QuantResearchDataStatus {
   stock_basic_count: number
   daily_quotes_count: number
@@ -19,36 +34,83 @@ export interface QuantResearchDataStatus {
   }>
 }
 
-export interface QuantCandidate {
-  code: string
-  name: string
-  close: number
-  pe: number
-  pb: number
-  roe: number
-  return_20d: number
-  return_60d: number
-  composite_score: number
+export interface ResearchRunRequest {
+  start_date: string
+  end_date: string
+  frequency: RebalanceFrequency
+  force_rebuild: boolean
 }
 
-export interface CandidatePreview {
+export interface ResearchRunDetail {
+  run_id: string
+  strategy_version: string
+  data_version: string
+  research_source: 'tushare'
+  frequency: RebalanceFrequency
+  status: ResearchRunStatus
+  stage: ResearchRunStage
+  start_date: string
+  end_date: string
+  total_signal_dates: number
+  completed_signal_dates: number
+  failed_signal_dates?: Array<{ signal_date: string; error: string }>
+  current_signal_date: string | null
+  heartbeat_at: string | null
+  error_summary: string | null
+  universe_mode: string
+  created_at?: string | null
+  updated_at?: string | null
+  finished_at?: string | null
+}
+
+export interface FactorSnapshot {
+  run_id: string
+  strategy_version: string
+  data_version: string
+  research_source: 'tushare'
+  frequency: RebalanceFrequency
+  signal_trade_date: string
+  planned_execution_date?: string
+  symbol: string
+  rank: number
+  factor_scores: Record<string, number>
+  universe_mode: string
+}
+
+export interface FactorSnapshotResult {
+  strategy_version: string
+  data_version: string
   signal_date: string
-  statistics: {
-    snapshot_eligible: number
-    universe_eligible: number
-    ranked_candidates: number
-    snapshot_exclusions: Record<string, number>
-    universe_exclusions: Record<string, number>
-  }
-  candidates: QuantCandidate[]
+  candidates: FactorSnapshot[]
 }
 
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<Record<string, unknown>>('/api/quant-research/strategy'),
   getDataStatus: () => ApiClient.get<QuantResearchDataStatus>('/api/quant-research/data-status'),
-  previewCandidates: (signalDate: string) => ApiClient.post<CandidatePreview>(
-    '/api/quant-research/candidate-preview',
-    { signal_date: signalDate },
-    { showLoading: true },
-  ),
+  createResearchRun: (request: ResearchRunRequest) =>
+    ApiClient.post<ResearchRunDetail>('/api/quant-research/research-runs', request, {
+      showLoading: true
+    }),
+  listResearchRuns: () => ApiClient.get<ResearchRunDetail[]>('/api/quant-research/research-runs'),
+  getResearchRun: (runId: string) =>
+    ApiClient.get<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}`),
+  resumeResearchRun: (runId: string) =>
+    ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/resume`),
+  cancelResearchRun: (runId: string) =>
+    ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/cancel`),
+  getSnapshotDates: (strategyVersion: string, dataVersion: string) =>
+    ApiClient.get<{ signal_dates: string[] }>('/api/quant-research/snapshot-dates', {
+      strategy_version: strategyVersion,
+      data_version: dataVersion
+    }),
+  getSnapshots: (strategyVersion: string, dataVersion: string, signalDate: string) =>
+    ApiClient.get<FactorSnapshotResult>(
+      '/api/quant-research/snapshots',
+      {
+        strategy_version: strategyVersion,
+        data_version: dataVersion,
+        signal_date: signalDate
+      },
+      { showLoading: true }
+    )
 }
