@@ -1,0 +1,4 @@
+interface:
+  display_name: "反方决策评审"
+  short_description: "先验证核心假设，再比较方案并识别隐藏成本与长期风险"
+  default_prompt: "使用 $adversarial-decision-review 评审这个方案，先验证核心假设并指出明显问题。"
