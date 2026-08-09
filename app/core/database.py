@@ -355,6 +355,12 @@ async def create_database_indexes(db):
         await basic_info.create_index([("pe", 1)])
         await basic_info.create_index([("pb", 1)])
 
+        # 候选股快照按交易日读取历史行情，避免扫描全量行情记录。
+        daily_quotes = db["stock_daily_quotes"]
+        await daily_quotes.create_index(
+            [("period", 1), ("trade_date", 1)]
+        )
+
         # market_quotes 的索引
         market_quotes = db["market_quotes"]
         await market_quotes.create_index([("code", 1)], unique=True)

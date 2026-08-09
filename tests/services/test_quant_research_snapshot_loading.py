@@ -15,11 +15,17 @@ class FakeCursor:
 class FakeCollection:
     def __init__(self, records):
         self.records = records
+        self.find_calls = []
+        self.aggregate_pipeline = None
+        self.aggregate_kwargs = None
 
-    def find(self, *_args, **_kwargs):
+    def find(self, *args, **kwargs):
+        self.find_calls.append((args, kwargs))
         return FakeCursor(self.records)
 
-    def aggregate(self, _pipeline):
+    def aggregate(self, pipeline, **kwargs):
+        self.aggregate_pipeline = pipeline
+        self.aggregate_kwargs = kwargs
         return FakeCursor(self.records)
 
 
@@ -52,3 +58,43 @@ def test_load_snapshot_reads_stored_records_and_normalizes_compact_financial_dat
     assert exclusions == {}
     assert securities[0]["code"] == "600000"
     assert securities[0]["roe"] == 8.0
+
+
+def test_load_snapshot_reads_quote_history_without_a_database_sort():
+    signal_date = date(2024, 3, 1)
+    quotes = FakeCollection([])
+    database = {
+        "stock_basic_info": FakeCollection([]),
+        "stock_daily_quotes": quotes,
+        "stock_financial_data": FakeCollection([]),
+    }
+
+    asyncio.run(DataSnapshotService(database).load_snapshot(signal_date))
+
+    assert quotes.aggregate_pipeline is None
+    assert quotes.find_calls == [
+        (
+            (
+                {
+                    "period": "daily",
+                    "trade_date": {
+                        "$gte": "2023-09-03",
+                        "$lte": "2024-03-01",
+                    },
+                },
+                {
+                    "_id": 0,
+                    "code": 1,
+                    "symbol": 1,
+                    "trade_date": 1,
+                    "updated_at": 1,
+                    "close": 1,
+                    "qfq_close": 1,
+                    "pe": 1,
+                    "pb": 1,
+                    "suspended": 1,
+                },
+            ),
+            {},
+        )
+    ]

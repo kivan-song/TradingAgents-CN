@@ -90,20 +90,26 @@ class DataSnapshotService:
             {}, {"code": 1, "symbol": 1, "name": 1, "list_date": 1, "_id": 0}
         ).to_list(None)
         lookback_start = (signal_date - timedelta(days=180)).isoformat()
-        quote_history = await database["stock_daily_quotes"].aggregate(
-            [
-                {
-                    "$match": {
-                        "period": "daily",
-                        "trade_date": {
-                            "$gte": lookback_start,
-                            "$lte": signal_date.isoformat(),
-                        },
-                    }
+        quote_history = await database["stock_daily_quotes"].find(
+            {
+                "period": "daily",
+                "trade_date": {
+                    "$gte": lookback_start,
+                    "$lte": signal_date.isoformat(),
                 },
-                {"$project": {"_id": 0}},
-                {"$sort": {"symbol": 1, "trade_date": 1, "updated_at": 1}},
-            ]
+            },
+            {
+                "_id": 0,
+                "code": 1,
+                "symbol": 1,
+                "trade_date": 1,
+                "updated_at": 1,
+                "close": 1,
+                "qfq_close": 1,
+                "pe": 1,
+                "pb": 1,
+                "suspended": 1,
+            },
         ).to_list(None)
         financial_records = await database["stock_financial_data"].find(
             {}, {"_id": 0}
@@ -158,7 +164,12 @@ class DataSnapshotService:
             code = self._normalize_code(quote.get("code") or quote.get("symbol"))
             trade_date = str(quote.get("trade_date", ""))
             if code and trade_date and trade_date <= signal_date.isoformat():
-                quotes_by_code.setdefault(code, {})[trade_date] = quote
+                daily_quotes = quotes_by_code.setdefault(code, {})
+                existing_quote = daily_quotes.get(trade_date)
+                if existing_quote is None or str(quote.get("updated_at", "")) >= str(
+                    existing_quote.get("updated_at", "")
+                ):
+                    daily_quotes[trade_date] = quote
 
         financials_by_code: dict[str, list[dict[str, Any]]] = {}
         for record in financial_records:
