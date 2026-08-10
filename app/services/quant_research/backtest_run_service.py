@@ -11,6 +11,7 @@ from app.services.quant_research.experiment_service import ExperimentService
 
 class BacktestRunService:
     collection_name = "quant_research_backtests"
+    market_data_batch_size = 10_000
     cost_rules = {"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005}
 
     def __init__(self, database: Any):
@@ -103,19 +104,25 @@ class BacktestRunService:
         return targets
 
     async def _load_market_data(self, start_date: Any, end_date: Any) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
-        rows = await self.quotes.find(
+        cursor = self.quotes.find(
             {"period": "daily", "data_source": "tushare", "trade_date": {"$gte": str(start_date), "$lte": str(end_date)}},
             {"_id": 0, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "updated_at": 1},
-        ).to_list(None)
-        if not rows or any(not row.get("updated_at") for row in rows):
-            return [], {}, {"status": "unverified"}
+        ).batch_size(self.market_data_batch_size)
         prices: dict[date, dict[str, dict]] = {}
         latest_updated = ""
-        for row in rows:
+        has_rows = False
+        has_missing_updated_at = False
+        async for row in cursor:
+            has_rows = True
+            if not row.get("updated_at"):
+                has_missing_updated_at = True
             trade_date = self._as_date(row["trade_date"])
             code = str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6)
             prices.setdefault(trade_date, {})[code] = row
-            latest_updated = max(latest_updated, str(row["updated_at"]))
+            if row.get("updated_at"):
+                latest_updated = max(latest_updated, str(row["updated_at"]))
+        if not has_rows or has_missing_updated_at:
+            return [], {}, {"status": "unverified"}
         return sorted(prices), prices, {
             "status": "verified", "source": "tushare", "covered_start": str(start_date),
             "covered_end": str(end_date), "maximum_updated_at": latest_updated,
