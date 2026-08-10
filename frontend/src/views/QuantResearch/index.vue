@@ -166,7 +166,7 @@
 
     <el-card class="backtest-card" header="真实价格回测">
       <el-alert title="成交使用下一交易日原始开盘价，净值使用原始收盘价；结果不含公司行动调整。" type="warning" :closable="false" show-icon />
-      <el-button class="backtest-button" type="primary" :disabled="!currentRun || !['succeeded', 'partial_success'].includes(currentRun.status)" :loading="runningBacktest" @click="createBacktest">运行回测</el-button>
+      <el-button class="backtest-button" type="primary" :disabled="runningBacktest || !currentRun || !['succeeded', 'partial_success'].includes(currentRun.status)" :loading="runningBacktest" @click="createBacktest">运行回测</el-button>
       <el-descriptions v-if="backtestResult" :column="4" border class="run-details">
         <el-descriptions-item label="累计收益">{{ formatPercent(backtestResult.metrics.cumulative_return) }}</el-descriptions-item>
         <el-descriptions-item label="年化收益">{{ formatPercent(backtestResult.metrics.annualized_return) }}</el-descriptions-item>
