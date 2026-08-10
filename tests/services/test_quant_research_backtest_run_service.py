@@ -9,6 +9,7 @@ from app.services.quant_research.backtest_run_service import (
     BacktestAlreadyRunningError,
     BacktestRunService,
 )
+import app.services.quant_research.backtest_run_service as backtest_run_module
 
 
 class CursorThatRequiresBatchIteration:
@@ -147,6 +148,43 @@ def test_backtest_run_releases_lock_when_execution_fails():
     assert redis_service.release_calls == [
         ("quant-research:backtest-lock:run-1", "lock-token")
     ]
+
+
+def test_backtest_run_uses_application_redis_client_by_default(monkeypatch):
+    runs = RunsCollection()
+    application_redis_client = object()
+    observed_clients = []
+
+    class FakeRedisService:
+        def __init__(self, client):
+            observed_clients.append(client)
+
+        async def acquire_lock(self, _key, timeout):
+            return "lock-token"
+
+        async def release_lock(self, _key, _value):
+            return None
+
+    monkeypatch.setattr(
+        backtest_run_module,
+        "get_redis_client",
+        lambda: application_redis_client,
+        raising=False,
+    )
+    monkeypatch.setattr(backtest_run_module, "RedisService", FakeRedisService)
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": runs,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    with pytest.raises(KeyError, match="research_run_not_found"):
+        asyncio.run(service.run("run-1"))
+
+    assert observed_clients == [application_redis_client]
 
 
 def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):

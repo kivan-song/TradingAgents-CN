@@ -104,8 +104,8 @@ class RedisKeys:
 class RedisService:
     """Redis服务封装类"""
     
-    def __init__(self):
-        self.redis = get_redis()
+    def __init__(self, client: Optional[redis.Redis] = None):
+        self.redis = client if client is not None else get_redis()
     
     async def set_with_ttl(self, key: str, value: str, ttl: int = 3600):
         """设置带TTL的键值"""

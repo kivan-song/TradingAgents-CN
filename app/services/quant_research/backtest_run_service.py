@@ -6,7 +6,8 @@ from datetime import date, timedelta
 import logging
 from typing import Any
 
-from app.core.redis_client import RedisService, get_redis_service
+from app.core.database import get_redis_client
+from app.core.redis_client import RedisService
 from app.services.quant_research.backtest_service import BacktestService
 from app.services.quant_research.experiment_service import ExperimentService
 
@@ -34,7 +35,7 @@ class BacktestRunService:
 
     async def run(self, research_run_id: str) -> dict:
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
-        redis_service = self.redis_service or get_redis_service()
+        redis_service = self.redis_service or RedisService(get_redis_client())
         lock_value = await redis_service.acquire_lock(
             lock_key, timeout=self.backtest_lock_timeout
         )
