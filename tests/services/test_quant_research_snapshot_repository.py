@@ -248,7 +248,7 @@ def test_database_creates_versioned_snapshot_and_run_indexes():
             ("experiment_id", 1),
             ("signal_trade_date", 1),
             ("symbol", 1),
-        ], {"unique": True, "name": "experiment_signal_symbol_unique"}) in snapshot_indexes
+        ], {"unique": True, "sparse": True, "name": "experiment_signal_symbol_unique"}) in snapshot_indexes
         assert ([
             ("strategy_version", 1),
             ("data_version", 1),

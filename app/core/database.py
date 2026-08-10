@@ -396,6 +396,7 @@ async def create_database_indexes(db):
         await factor_snapshots.create_index(
             [("experiment_id", 1), ("signal_trade_date", 1), ("symbol", 1)],
             unique=True,
+            sparse=True,
             name="experiment_signal_symbol_unique",
         )
 
