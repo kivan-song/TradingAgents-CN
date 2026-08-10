@@ -3,25 +3,53 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import logging
 from typing import Any
 
+from app.core.redis_client import RedisService, get_redis_service
 from app.services.quant_research.backtest_service import BacktestService
 from app.services.quant_research.experiment_service import ExperimentService
+
+logger = logging.getLogger(__name__)
+
+
+class BacktestAlreadyRunningError(RuntimeError):
+    """同一研究运行已有回测任务正在执行。"""
 
 
 class BacktestRunService:
     collection_name = "quant_research_backtests"
     market_data_batch_size = 10_000
+    backtest_lock_prefix = "quant-research:backtest-lock"
+    backtest_lock_timeout = 3600
     cost_rules = {"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005}
 
-    def __init__(self, database: Any):
+    def __init__(self, database: Any, redis_service: RedisService | None = None):
         self.database = database
+        self.redis_service = redis_service
         self.backtests = database[self.collection_name]
         self.runs = database["quant_research_runs"]
         self.snapshots = database["quant_research_factor_snapshots"]
         self.quotes = database["stock_daily_quotes"]
 
     async def run(self, research_run_id: str) -> dict:
+        lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
+        redis_service = self.redis_service or get_redis_service()
+        lock_value = await redis_service.acquire_lock(
+            lock_key, timeout=self.backtest_lock_timeout
+        )
+        if not lock_value:
+            raise BacktestAlreadyRunningError(research_run_id)
+
+        try:
+            return await self._run_unlocked(research_run_id)
+        finally:
+            try:
+                await redis_service.release_lock(lock_key, lock_value)
+            except Exception:
+                logger.exception("回测分布式锁释放失败: %s", lock_key)
+
+    async def _run_unlocked(self, research_run_id: str) -> dict:
         research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
         if research_run is None:
             raise KeyError("research_run_not_found")

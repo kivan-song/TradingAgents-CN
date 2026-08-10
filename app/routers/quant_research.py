@@ -10,7 +10,10 @@ from app.core.response import ok
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
 from app.routers.auth_db import get_current_user
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
-from app.services.quant_research.backtest_run_service import BacktestRunService
+from app.services.quant_research.backtest_run_service import (
+    BacktestAlreadyRunningError,
+    BacktestRunService,
+)
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
     _MongoResearchRunRepository,
@@ -266,6 +269,8 @@ async def create_backtest(
 ):
     try:
         return ok(await _backtest_service().run(request.research_run_id))
+    except BacktestAlreadyRunningError as error:
+        raise HTTPException(status_code=409, detail="该研究运行的回测正在执行") from error
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:

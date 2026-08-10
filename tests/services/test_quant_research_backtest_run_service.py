@@ -1,7 +1,14 @@
 import asyncio
 from datetime import date
 
-from app.services.quant_research.backtest_run_service import BacktestRunService
+import pytest
+
+from app.routers.quant_research import create_backtest
+from app.routers.quant_research import BacktestRunRequest
+from app.services.quant_research.backtest_run_service import (
+    BacktestAlreadyRunningError,
+    BacktestRunService,
+)
 
 
 class CursorThatRequiresBatchIteration:
@@ -30,6 +37,30 @@ class QuotesCollection:
 
     def find(self, _query, _projection):
         return self.cursor
+
+
+class LockingRedisService:
+    def __init__(self, lock_value):
+        self.lock_value = lock_value
+        self.acquire_calls = []
+        self.release_calls = []
+
+    async def acquire_lock(self, key, timeout):
+        self.acquire_calls.append((key, timeout))
+        return self.lock_value
+
+    async def release_lock(self, key, value):
+        self.release_calls.append((key, value))
+
+
+class RunsCollection:
+    def __init__(self, result=None):
+        self.result = result
+        self.called = False
+
+    async def find_one(self, _query, _projection):
+        self.called = True
+        return self.result
 
 
 def test_load_market_data_consumes_cursor_in_batches():
@@ -76,3 +107,66 @@ def test_load_market_data_consumes_cursor_in_batches():
         "maximum_updated_at": "2024-02-02T00:00:00+00:00",
     }
 
+
+def test_backtest_run_rejects_same_research_run_when_lock_is_held():
+    runs = RunsCollection()
+    redis_service = LockingRedisService(None)
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": runs,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        },
+        redis_service=redis_service,
+    )
+
+    with pytest.raises(BacktestAlreadyRunningError):
+        asyncio.run(service.run("run-1"))
+
+    assert runs.called is False
+    assert redis_service.release_calls == []
+
+
+def test_backtest_run_releases_lock_when_execution_fails():
+    runs = RunsCollection()
+    redis_service = LockingRedisService("lock-token")
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": runs,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        },
+        redis_service=redis_service,
+    )
+
+    with pytest.raises(KeyError, match="research_run_not_found"):
+        asyncio.run(service.run("run-1"))
+
+    assert redis_service.release_calls == [
+        ("quant-research:backtest-lock:run-1", "lock-token")
+    ]
+
+
+def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):
+    class FakeBacktestService:
+        async def run(self, _research_run_id):
+            raise BacktestAlreadyRunningError("run-1")
+
+    monkeypatch.setattr(
+        "app.routers.quant_research._backtest_service",
+        lambda: FakeBacktestService(),
+    )
+
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            create_backtest(
+                BacktestRunRequest(research_run_id="run-1"),
+                {"id": "user-1"},
+            )
+        )
+
+    assert error.value.status_code == 409
