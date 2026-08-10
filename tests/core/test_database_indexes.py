@@ -23,7 +23,11 @@ def test_database_indexes_supports_candidate_snapshot_quote_sorting():
 
     asyncio.run(create_database_indexes(database))
 
-    assert [("period", 1), ("trade_date", 1)] in [keys for keys, _kwargs in quotes.indexes]
+    assert [
+        ("period", 1),
+        ("data_source", 1),
+        ("trade_date", 1),
+    ] in [keys for keys, _kwargs in quotes.indexes]
     assert [("trade_date", -1)] in [keys for keys, _kwargs in quotes.indexes]
     assert [("ann_date", -1)] in [keys for keys, _kwargs in financials.indexes]
     assert [("ann_date_key", 1), ("symbol", 1)] in [keys for keys, _kwargs in financials.indexes]
