@@ -142,8 +142,8 @@ export const quantResearchApi = {
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/cancel`),
   listBacktests: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail[]>> =>
     ApiClient.get<BacktestRunDetail[]>(`/api/quant-research/research-runs/${researchRunId}/backtests`),
-  createBacktest: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail & BacktestResult>> =>
-    ApiClient.post<BacktestRunDetail & BacktestResult>('/api/quant-research/backtests', {
+  createBacktest: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail>> =>
+    ApiClient.post<BacktestRunDetail>('/api/quant-research/backtests', {
       research_run_id: researchRunId
     }),
   getBacktest: (backtestId: string): Promise<ApiResponse<BacktestRunDetail>> =>
