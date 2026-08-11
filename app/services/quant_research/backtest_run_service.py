@@ -93,13 +93,14 @@ class BacktestRunService:
         research_run_id = task["research_run_id"]
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
         redis_service = self.redis_service or RedisService(get_redis_client())
-        lock_value = await redis_service.acquire_lock(
-            lock_key, timeout=self.backtest_lock_timeout
-        )
-        if not lock_value:
-            raise BacktestAlreadyRunningError(research_run_id)
+        lock_value = None
 
         try:
+            lock_value = await redis_service.acquire_lock(
+                lock_key, timeout=self.backtest_lock_timeout
+            )
+            if not lock_value:
+                raise BacktestAlreadyRunningError(research_run_id)
             await self.backtests.update_one(
                 {"backtest_id": backtest_id},
                 {
@@ -166,10 +167,11 @@ class BacktestRunService:
                 },
             )
         finally:
-            try:
-                await redis_service.release_lock(lock_key, lock_value)
-            except Exception:
-                logger.exception("回测分布式锁释放失败: %s", lock_key)
+            if lock_value:
+                try:
+                    await redis_service.release_lock(lock_key, lock_value)
+                except Exception:
+                    logger.exception("回测分布式锁释放失败: %s", lock_key)
 
     async def run(self, research_run_id: str) -> dict:
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"

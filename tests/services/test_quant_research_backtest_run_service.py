@@ -294,6 +294,30 @@ def test_execute_marks_task_failed_with_error_summary(monkeypatch):
     assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
 
 
+def test_execute_marks_task_failed_when_redis_lock_is_already_held():
+    backtests = ExecutableBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+    )
+    redis_service = LockingRedisService(None)
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        redis_service=redis_service,
+    )
+
+    asyncio.run(service.execute("backtest-1"))
+
+    assert backtests.updates[-1]["$set"]["status"] == "failed"
+    assert backtests.updates[-1]["$set"]["stage"] == "failed"
+    assert "BacktestAlreadyRunningError" in backtests.updates[-1]["$set"]["error_summary"]
+    assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
+    assert redis_service.release_calls == []
+
+
 def test_load_market_data_consumes_cursor_in_batches():
     cursor = CursorThatRequiresBatchIteration(
         [
