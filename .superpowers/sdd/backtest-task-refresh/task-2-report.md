@@ -38,3 +38,10 @@
 - 修复：为回测请求增加 `runId`、请求代际和组件挂载状态校验；成功、失败及 `finally` 路径均拒绝过期请求，防止旧请求污染新页面或清理新请求状态。
 - 验证：`cd frontend; npm test` 通过（10 个测试文件、39/39 测试通过）；`cd frontend; npm run type-check` 通过（退出码 0）。
 - 本次未新增组件测试：当前前端测试集中没有该页面的组件测试挂载基础，已按要求运行现有前端全量测试和类型检查。
+
+## 结果请求生命周期修复
+
+- `openBacktestResult` 在请求开始记录 `requestRunId` 与 `requestGeneration`，并复用挂载状态及当前结果请求 ID 作为守卫。
+- 仅当前挂载视图、`runId` 未变化且仍是当前结果请求时，才回写 `backtestResult`、调用 `upsertBacktestTask` 和发送完成通知。
+- 失败与 `finally` 路径同样受守卫保护；切换 `runId` 时主动重置结果 loading，避免旧请求结束后污染当前 loading 状态。
+- 验证：`cd frontend; npm test` 通过（10 个测试文件、39/39 测试通过）；`cd frontend; npm run type-check` 通过（退出码 0）。

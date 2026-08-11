@@ -282,15 +282,25 @@ const openBacktestResult = async (
   resultDrawerVisible.value = true
   loadingBacktestResult.value = true
   loadingBacktestResultId = backtestId
+  const requestRunId = props.runId
+  const requestGeneration = backtestRequestGeneration
+  const isCurrentRequest = () =>
+    isBacktestViewMounted &&
+    requestGeneration === backtestRequestGeneration &&
+    props.runId === requestRunId &&
+    loadingBacktestResultId === backtestId
   try {
     const result = (await quantResearchApi.getBacktest(backtestId)).data
+    if (!isCurrentRequest()) return
     backtestResult.value = result
     upsertBacktestTask(result)
     if (options.notifyCompletion) ElMessage.success('回测已完成，正在展示最新结果。')
   } catch (_error) {
+    if (!isCurrentRequest()) return
     backtestResult.value = null
     ElMessage.error('回测结果加载失败，请稍后重试。')
   } finally {
+    if (!isCurrentRequest()) return
     loadingBacktestResult.value = false
     loadingBacktestResultId = undefined
   }
@@ -309,6 +319,7 @@ watch(() => props.runId, () => {
   resultBacktestId.value = undefined
   backtestResult.value = null
   resultDrawerVisible.value = false
+  loadingBacktestResult.value = false
   loadingBacktestResultId = undefined
   automaticallyOpenedBacktestIds.clear()
   void loadRun()
