@@ -59,3 +59,33 @@
 ## 提交
 
 `12055c4e599272883241e623940a89eee2d33dbb`（随后修订为包含本报告的同一提交）。
+
+## 修复轮次 1：锁冲突任务终态
+
+### 改动
+
+- 将 `execute()` 的 Redis 锁获取纳入业务异常处理范围。锁已被占用时，当前 `backtest_id` 现在写入 `failed`、`stage=failed`、`finished_at` 及包含 `BacktestAlreadyRunningError` 的可读 `error_summary`。
+- 仅在获得锁令牌后才释放锁，保持原有成功获取锁后的 `finally` 释放语义。
+- 新增锁冲突服务测试，断言任务进入失败终态且不会释放未获得的锁。
+
+### RED / GREEN 测试
+
+RED：`.\.venv\Scripts\python.exe -m pytest tests/services/test_quant_research_backtest_run_service.py -k "lock_is_already_held" -q`
+
+- 失败：`BacktestAlreadyRunningError: run-1` 直接从 `execute()` 抛出，未写入更新。
+
+GREEN：同一命令通过，`1 passed`。
+
+完整复跑：
+
+- `.\.venv\Scripts\python.exe -m pytest tests/services/test_quant_research_backtest_run_service.py -q`：`12 passed`，3 条既有弃用警告。
+- `.\.venv\Scripts\python.exe -m pytest tests/routers/test_quant_research.py -q`：`10 passed`，3 条既有弃用警告。
+- `git diff --check`：通过。
+
+### 提交哈希
+
+`96d8bb22f0daabef17ad2d8c15a0bbacbb679b53`（修复代码）；报告追加提交见后续提交记录。
+
+### 风险
+
+- 未执行真实 Redis/MongoDB 集成测试；生产环境下应确认失败状态写入失败时的监控与人工恢复流程。
