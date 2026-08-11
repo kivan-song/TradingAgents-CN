@@ -8,6 +8,7 @@ from app.routers.quant_research import BacktestRunRequest
 from app.services.quant_research.backtest_run_service import (
     BacktestAlreadyRunningError,
     BacktestRunService,
+    BacktestTaskAlreadyActiveError,
 )
 import app.services.quant_research.backtest_run_service as backtest_run_module
 
@@ -92,6 +93,21 @@ class BacktestsCursor:
         return self.rows
 
 
+class ActiveTaskConstrainedBacktestsCollection(BacktestsCollection):
+    async def insert_one(self, document):
+        from pymongo.errors import DuplicateKeyError
+
+        await asyncio.sleep(0)
+        if any(
+            item["research_run_id"] == document["research_run_id"]
+            and item["status"] in {"queued", "running"}
+            for item in self.rows
+        ):
+            raise DuplicateKeyError("active backtest task already exists")
+        self.rows.append(document)
+        self.inserted.append(document)
+
+
 def test_create_task_persists_queryable_queued_backtest():
     backtests = BacktestsCollection()
     service = BacktestRunService(
@@ -123,6 +139,48 @@ def test_create_task_persists_queryable_queued_backtest():
     assert task["strategy_version"] == "strategy-v1"
     assert task["created_at"].tzinfo == timezone.utc
     assert backtests.inserted == [task]
+
+
+def test_create_task_rejects_an_existing_active_task():
+    backtests = ActiveTaskConstrainedBacktestsCollection(
+        [{"backtest_id": "active", "research_run_id": "run-1", "status": "queued"}]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection({"run_id": "run-1"}),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    with pytest.raises(BacktestTaskAlreadyActiveError):
+        asyncio.run(service.create_task("run-1"))
+
+
+def test_create_task_allows_only_one_concurrent_active_task():
+    backtests = ActiveTaskConstrainedBacktestsCollection()
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection({"run_id": "run-1"}),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    async def create_twice():
+        return await asyncio.gather(
+            service.create_task("run-1"),
+            service.create_task("run-1"),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(create_twice())
+
+    assert sum(isinstance(result, dict) for result in results) == 1
+    assert sum(isinstance(result, BacktestTaskAlreadyActiveError) for result in results) == 1
+    assert len(backtests.inserted) == 1
 
 
 def test_list_for_research_run_returns_newest_task_first():

@@ -7,6 +7,8 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from pymongo.errors import DuplicateKeyError
+
 from app.core.database import get_redis_client
 from app.core.redis_client import RedisService
 from app.services.quant_research.backtest_service import BacktestService
@@ -17,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 class BacktestAlreadyRunningError(RuntimeError):
     """同一研究运行已有回测任务正在执行。"""
+
+
+class BacktestTaskAlreadyActiveError(RuntimeError):
+    """同一研究运行已有排队或执行中的回测任务。"""
 
 
 class BacktestRunService:
@@ -67,7 +73,10 @@ class BacktestRunService:
                 if field in research_run
             },
         }
-        await self.backtests.insert_one(document)
+        try:
+            await self.backtests.insert_one(document)
+        except DuplicateKeyError as error:
+            raise BacktestTaskAlreadyActiveError(research_run_id) from error
         return document
 
     async def list_for_research_run(self, research_run_id: str) -> list[dict]:

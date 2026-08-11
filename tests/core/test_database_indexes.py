@@ -55,3 +55,10 @@ def test_database_indexes_supports_querying_backtest_tasks_by_research_run():
     assert [("research_run_id", 1), ("status", 1)] in [
         keys for keys, _kwargs in backtests.indexes
     ]
+    assert (
+        [("research_run_id", 1)],
+        {
+            "unique": True,
+            "partialFilterExpression": {"status": {"$in": ["queued", "running"]}},
+        },
+    ) in backtests.indexes
