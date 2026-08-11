@@ -9,9 +9,15 @@
 import { computed } from 'vue'
 import VChart from 'vue-echarts'
 import type { EChartsOption } from 'echarts'
+import { use } from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import type { BacktestRunDetail } from '@/api/quantResearch'
 
 type EquityPoint = NonNullable<BacktestRunDetail['equity_curve']>[number] & { date?: string }
+
+use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const props = defineProps<{ equityCurve?: BacktestRunDetail['equity_curve'] | null }>()
 const points = computed(() => (props.equityCurve || [])

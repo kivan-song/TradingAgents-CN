@@ -191,7 +191,8 @@ const loadRun = async () => {
   loadError.value = ''
   try {
     currentRun.value = (await quantResearchApi.getResearchRun(props.runId)).data
-    await Promise.all([refreshSnapshotDates(), loadBacktests()])
+    await refreshSnapshotDates()
+    void loadBacktests()
     startPolling()
   } catch (_error) {
     currentRun.value = null
