@@ -547,3 +547,17 @@ def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):
 
     assert error.value.status_code == 409
     assert error.value.detail["research_run_id"] == "run-1"
+
+
+def test_serialize_dates_makes_backtest_result_mongo_safe():
+    result = BacktestRunService._serialize_dates({
+        "equity_curve": [{"trade_date": date(2022, 4, 29), "equity": 100.0}],
+        "fills": [{"execution_date": date(2022, 4, 29)}],
+        "nested": (datetime(2022, 4, 29, tzinfo=timezone.utc),),
+    })
+
+    assert result == {
+        "equity_curve": [{"trade_date": "2022-04-29", "equity": 100.0}],
+        "fills": [{"execution_date": "2022-04-29"}],
+        "nested": ["2022-04-29T00:00:00+00:00"],
+    }

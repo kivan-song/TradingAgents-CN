@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 import logging
 from typing import Any
@@ -223,9 +224,15 @@ class BacktestRunService:
         if data_version["status"] != "verified":
             reason = data_version.get("reason", "unknown")
             raise ValueError(f"data_version_unverified:{reason}")
-        result = BacktestService().run(
-            trading_days, rebalance_targets, prices_by_date, 100_000.0, self.cost_rules
+        result = await asyncio.to_thread(
+            BacktestService().run,
+            trading_days,
+            rebalance_targets,
+            prices_by_date,
+            100_000.0,
+            self.cost_rules,
         )
+        result = self._serialize_dates(result)
         document = {
             "backtest_id": f"{experiment['experiment_id']}:raw_open_close_v1",
             "experiment_id": experiment["experiment_id"],
@@ -311,3 +318,15 @@ class BacktestRunService:
     @staticmethod
     def _as_date(value: Any) -> date:
         return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+    @staticmethod
+    def _serialize_dates(value: Any) -> Any:
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {key: BacktestRunService._serialize_dates(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [BacktestRunService._serialize_dates(item) for item in value]
+        if isinstance(value, tuple):
+            return [BacktestRunService._serialize_dates(item) for item in value]
+        return value
