@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest'
+import { getBacktestRecoveryState } from '../quantResearchBacktest'
+
+describe('getBacktestRecoveryState', () => {
+  it('优先恢复执行中的任务，而不是最近完成的结果', () => {
+    const state = getBacktestRecoveryState([
+      { backtest_id: 'done', status: 'succeeded', created_at: '2026-08-11T09:00:00Z' },
+      { backtest_id: 'running', status: 'running', created_at: '2026-08-11T10:00:00Z' }
+    ])
+
+    expect(state).toMatchObject({ activeBacktestId: 'running', shouldPoll: true })
+    expect(state.resultBacktestId).toBeUndefined()
+  })
+
+  it('没有活动任务时恢复最新的成功结果', () => {
+    const state = getBacktestRecoveryState([
+      { backtest_id: 'old', status: 'succeeded', created_at: '2026-08-10T09:00:00Z' },
+      { backtest_id: 'new', status: 'succeeded', created_at: '2026-08-11T09:00:00Z' }
+    ])
+
+    expect(state).toMatchObject({ resultBacktestId: 'new', shouldPoll: false })
+  })
+
+  it('忽略失败和取消任务，并为列表为空返回不轮询', () => {
+    expect(
+      getBacktestRecoveryState([
+        { backtest_id: 'failed', status: 'failed', created_at: '2026-08-11T10:00:00Z' },
+        { backtest_id: 'cancelled', status: 'cancelled', created_at: '2026-08-11T11:00:00Z' }
+      ])
+    ).toEqual({ shouldPoll: false })
+    expect(getBacktestRecoveryState([])).toEqual({ shouldPoll: false })
+  })
+})

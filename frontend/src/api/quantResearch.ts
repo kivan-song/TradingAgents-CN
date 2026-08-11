@@ -1,4 +1,4 @@
-import { ApiClient } from './request'
+import { ApiClient, type ApiResponse } from './request'
 
 export type RebalanceFrequency = 'weekly' | 'monthly'
 export type ResearchRunStatus =
@@ -102,6 +102,30 @@ export interface BacktestResult {
   }
 }
 
+export type BacktestRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface BacktestRunDetail {
+  backtest_id: string
+  research_run_id: string
+  status: BacktestRunStatus
+  stage: string
+  progress_percent: number
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  error_summary: string | null
+  metrics?: BacktestResult['metrics'] | null
+  equity_curve?: Array<{ trade_date: string; equity: number }> | null
+  fills?: Array<Record<string, unknown>> | null
+  rejections?: Array<Record<string, unknown>> | null
+  cash?: number
+  positions?: Record<string, number>
+  market_data_version?: Record<string, unknown>
+  warning?: string
+  corporate_action_mode?: string
+  execution_rules_version?: string
+}
+
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<Record<string, unknown>>('/api/quant-research/strategy'),
   getDataStatus: () => ApiClient.get<QuantResearchDataStatus>('/api/quant-research/data-status'),
@@ -116,10 +140,14 @@ export const quantResearchApi = {
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/resume`),
   cancelResearchRun: (runId: string) =>
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/cancel`),
-  createBacktest: (researchRunId: string) =>
-    ApiClient.post<BacktestResult>('/api/quant-research/backtests', { research_run_id: researchRunId }, { showLoading: true }),
-  getBacktest: (backtestId: string) =>
-    ApiClient.get<BacktestResult>(`/api/quant-research/backtests/${backtestId}`),
+  listBacktests: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail[]>> =>
+    ApiClient.get<BacktestRunDetail[]>(`/api/quant-research/research-runs/${researchRunId}/backtests`),
+  createBacktest: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail & BacktestResult>> =>
+    ApiClient.post<BacktestRunDetail & BacktestResult>('/api/quant-research/backtests', {
+      research_run_id: researchRunId
+    }),
+  getBacktest: (backtestId: string): Promise<ApiResponse<BacktestRunDetail>> =>
+    ApiClient.get<BacktestRunDetail>(`/api/quant-research/backtests/${backtestId}`),
   getSnapshotDates: (strategyVersion: string, dataVersion: string) =>
     ApiClient.get<{ signal_dates: string[] }>('/api/quant-research/snapshot-dates', {
       strategy_version: strategyVersion,
