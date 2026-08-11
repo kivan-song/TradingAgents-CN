@@ -2,7 +2,7 @@
   <section class="backtest-task-list">
     <div class="backtest-task-list__header">
       <div>
-        <h3>回测任务</h3>
+        <h3>回测任务 <span v-if="refreshing" class="backtest-task-list__refreshing">正在更新</span></h3>
         <p>回测在后台执行，可安全离开当前页面；返回后会自动恢复进度。</p>
       </div>
       <el-button :loading="loading" @click="emit('refresh')">刷新任务</el-button>
@@ -10,7 +10,7 @@
 
     <el-empty v-if="!tasks.length && !loading" description="尚无回测任务。研究完成后可运行真实价格回测。" />
 
-    <div v-else class="backtest-task-list__items" v-loading="loading">
+    <div v-else class="backtest-task-list__items">
       <article v-for="task in tasks" :key="task.backtest_id" class="backtest-task" :class="`backtest-task--${task.status}`">
         <div class="backtest-task__main">
           <div class="backtest-task__title">
@@ -67,11 +67,13 @@ withDefaults(defineProps<{
   tasks: BacktestRunDetail[]
   activeBacktestId?: string
   loading?: boolean
+  refreshing?: boolean
   creating?: boolean
   disableCreate?: boolean
 }>(), {
   activeBacktestId: undefined,
   loading: false,
+  refreshing: false,
   creating: false,
   disableCreate: false
 })
@@ -107,6 +109,7 @@ const tagType = (status: BacktestRunStatus): 'success' | 'warning' | 'info' | 'd
 .backtest-task-list__header { justify-content: space-between; flex-wrap: wrap; }
 .backtest-task-list__header h3, .backtest-task-list__header p, .backtest-task__stage, .backtest-task__meta { margin: 0; }
 .backtest-task-list__header p, .backtest-task__meta { color: var(--el-text-color-secondary); font-size: 13px; }
+.backtest-task-list__refreshing { color: var(--el-text-color-secondary); font-size: 13px; font-weight: 400; }
 .backtest-task-list__items { display: grid; gap: 12px; min-height: 64px; }
 .backtest-task { display: flex; justify-content: space-between; gap: 16px; padding: 14px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
 .backtest-task--running { border-color: var(--el-color-primary-light-5); }

@@ -43,10 +43,11 @@
           :tasks="backtestTasks"
           :active-backtest-id="activeBacktestId"
           :loading="loadingBacktests"
+          :refreshing="refreshingBacktests"
           :creating="creatingBacktest"
           :disable-create="backtestCreateDisabled"
           @run="createBacktest"
-          @refresh="loadBacktests"
+          @refresh="() => loadBacktests('manual')"
           @view-result="openBacktestResult"
         />
       </el-card>
@@ -91,6 +92,7 @@ import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
 import BacktestTaskList from './components/BacktestTaskList.vue'
 import { getBacktestAutoOpenState, getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
 import { getResearchRunCounters } from '@/utils/quantResearchProgress'
+import { createBacktestPollingScheduler, type BacktestPollingScheduler } from '@/utils/backtestPolling'
 
 const props = defineProps<{ runId: string }>()
 const router = useRouter()
@@ -102,6 +104,7 @@ const loadingRun = ref(false)
 const loadError = ref('')
 const creatingBacktest = ref(false)
 const loadingBacktests = ref(false)
+const refreshingBacktests = ref(false)
 const backtestTasks = ref<BacktestRunDetail[]>([])
 const activeBacktestId = ref<string>()
 const resultBacktestId = ref<string>()
@@ -109,7 +112,7 @@ const resultDrawerVisible = ref(false)
 const loadingBacktestResult = ref(false)
 const backtestResult = ref<BacktestRunDetail | null>(null)
 let pollingTimer: ReturnType<typeof setInterval> | undefined
-let backtestPollingTimer: ReturnType<typeof setInterval> | undefined
+let backtestPollingScheduler: BacktestPollingScheduler | undefined
 let loadingBacktestResultId: string | undefined
 const automaticallyOpenedBacktestIds = new Set<string>()
 
@@ -146,14 +149,16 @@ const goBack = () => router.push({ name: 'QuantResearchHome' })
 const stopPolling = () => { if (pollingTimer) { clearInterval(pollingTimer); pollingTimer = undefined } }
 const startPolling = () => { stopPolling(); if (currentRun.value && activeStatuses.includes(currentRun.value.status)) pollingTimer = setInterval(loadRun, 3000) }
 const stopBacktestPolling = () => {
-  if (backtestPollingTimer) {
-    clearInterval(backtestPollingTimer)
-    backtestPollingTimer = undefined
-  }
+  backtestPollingScheduler?.stop()
+  backtestPollingScheduler = undefined
 }
 const startBacktestPolling = () => {
-  if (!activeBacktestId.value || backtestPollingTimer) return
-  backtestPollingTimer = setInterval(() => { void loadBacktests() }, 3000)
+  if (!activeBacktestId.value || backtestPollingScheduler) return
+  backtestPollingScheduler = createBacktestPollingScheduler({
+    request: () => loadBacktests('polling'),
+    intervalMs: 3000
+  })
+  backtestPollingScheduler.start()
 }
 const applyBacktestRecoveryState = () => {
   const previousActiveBacktestId = activeBacktestId.value
@@ -175,16 +180,18 @@ const applyBacktestRecoveryState = () => {
     })
   }
 }
-const loadBacktests = async () => {
+const loadBacktests = async (mode: 'initial' | 'manual' | 'polling') => {
   if (!props.runId) return
-  loadingBacktests.value = true
+  if (mode === 'polling') refreshingBacktests.value = true
+  else loadingBacktests.value = true
   try {
     backtestTasks.value = (await quantResearchApi.listBacktests(props.runId)).data
     applyBacktestRecoveryState()
   } catch (_error) {
     ElMessage.error('回测任务列表加载失败，请稍后刷新重试。')
   } finally {
-    loadingBacktests.value = false
+    if (mode === 'polling') refreshingBacktests.value = false
+    else loadingBacktests.value = false
   }
 }
 const upsertBacktestTask = (task: BacktestRunDetail) => {
@@ -207,7 +214,7 @@ const loadRun = async () => {
   try {
     currentRun.value = (await quantResearchApi.getResearchRun(props.runId)).data
     await refreshSnapshotDates()
-    void loadBacktests()
+    void loadBacktests('initial')
     startPolling()
   } catch (_error) {
     currentRun.value = null
@@ -237,7 +244,7 @@ const createBacktest = async () => {
     upsertBacktestTask(task)
     ElMessage.success('回测任务已创建，正在后台执行。')
   } catch (error) {
-    await loadBacktests()
+    await loadBacktests('manual')
     if (activeBacktestId.value) {
       ElMessage.success('已恢复正在执行的任务。')
     } else {
