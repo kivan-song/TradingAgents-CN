@@ -17,10 +17,18 @@ export interface BacktestAutoOpenState {
   shouldNotifyCompletion: boolean
 }
 
+export const parseBacktestTime = (value: string | null | undefined): Date | null => {
+  if (!value) return null
+  const normalized = value.trim()
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized)
+  const date = new Date(hasTimezone ? normalized : `${normalized}Z`)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
 export const formatBacktestTime = (value: string | null | undefined): string => {
   if (!value) return '-'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
+  const date = parseBacktestTime(value)
+  if (!date) return value
   return date.toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -33,8 +41,16 @@ export const formatBacktestTime = (value: string | null | undefined): string => 
   }).replace(/\./g, '/')
 }
 
+export const formatBacktestElapsed = (startedAt: string, now = Date.now()): string => {
+  const started = parseBacktestTime(startedAt)
+  if (!started) return '-'
+  const elapsedSeconds = Math.max(0, Math.floor((now - started.getTime()) / 1000))
+  const minutes = Math.floor(elapsedSeconds / 60)
+  return minutes ? `${minutes} 分钟` : `${elapsedSeconds} 秒`
+}
+
 const newestFirst = (left: BacktestRecoveryTask, right: BacktestRecoveryTask) =>
-  new Date(right.created_at).getTime() - new Date(left.created_at).getTime()
+  (parseBacktestTime(right.created_at)?.getTime() || 0) - (parseBacktestTime(left.created_at)?.getTime() || 0)
 
 export const getBacktestRecoveryState = (
   tasks: BacktestRecoveryTask[]
