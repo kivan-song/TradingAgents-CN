@@ -28,19 +28,23 @@
           </el-descriptions>
         </section>
         <div class="backtest-result-drawer__actions">
-          <el-tooltip content="即将提供" placement="top"><span><el-button disabled>查看交易明细</el-button></span></el-tooltip>
+          <el-button type="primary" @click="tradeDetailsVisible = true">查看交易明细</el-button>
           <el-tooltip content="即将提供" placement="top"><span><el-button disabled>对比分析</el-button></span></el-tooltip>
         </div>
       </template>
       <el-empty v-else-if="!loading" description="暂未获取到回测结果" />
     </div>
   </el-drawer>
+  <el-dialog v-model="tradeDetailsVisible" title="交易明细" width="min(1100px, 100%)" append-to-body>
+    <BacktestTradeDetails :fills="result?.fills" />
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { BacktestRunDetail } from '@/api/quantResearch'
 import BacktestEquityChart from './BacktestEquityChart.vue'
+import BacktestTradeDetails from './BacktestTradeDetails.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -48,6 +52,7 @@ const props = withDefaults(defineProps<{
   loading?: boolean
 }>(), { loading: false })
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+const tradeDetailsVisible = ref(false)
 
 const formatPercent = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '-' : `${(value * 100).toFixed(2)}%`
 const formatNumber = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '-' : value.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
