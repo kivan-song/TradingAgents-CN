@@ -122,3 +122,19 @@ def test_backtest_rejects_missing_raw_execution_or_valuation_price():
             initial_cash=10_000.0,
             cost_rules={},
         )
+
+
+def test_backtest_carries_forward_last_close_for_held_stock_without_daily_quote():
+    result = BacktestService().run(
+        trading_days=[date(2022, 4, 11), date(2022, 4, 15), date(2022, 4, 18)],
+        rebalance_targets={date(2022, 4, 8): ["600403"]},
+        prices_by_date={
+            date(2022, 4, 11): {"600403": {"raw_open": 6.07, "raw_close": 6.16}},
+            date(2022, 4, 15): {},
+            date(2022, 4, 18): {"600403": {"raw_open": 6.2, "raw_close": 6.3}},
+        },
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["equity_curve"][1]["equity"] == result["equity_curve"][0]["equity"]

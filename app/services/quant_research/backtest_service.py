@@ -30,9 +30,17 @@ class BacktestService:
         fills: list[dict] = []
         rejections: list[dict] = []
         equity_curve: list[dict] = []
+        last_raw_closes: dict[str, float] = {}
 
         for session in sessions:
             daily_prices = prices_by_date.get(session, {})
+            for code, daily_price in daily_prices.items():
+                try:
+                    raw_close = float(daily_price.get("raw_close"))
+                except (TypeError, ValueError):
+                    continue
+                if raw_close > 0:
+                    last_raw_closes[code] = raw_close
             targets = execution_targets.get(session)
             if targets is not None:
                 execution_codes = sorted(set(positions) | set(targets))
@@ -64,7 +72,9 @@ class BacktestService:
 
             if positions:
                 close_value = sum(
-                    quantity * self._required_raw_price(daily_prices, code, "raw_close")
+                    quantity * self._close_price_with_carry_forward(
+                        daily_prices, code, last_raw_closes
+                    )
                     for code, quantity in positions.items()
                 )
                 equity_curve.append(
@@ -152,6 +162,24 @@ class BacktestService:
         if price <= 0:
             raise ValueError(f"missing_or_invalid_{field}:{code}")
         return price
+
+    @classmethod
+    def _close_price_with_carry_forward(
+        cls,
+        daily_prices: dict[str, dict],
+        code: str,
+        last_raw_closes: dict[str, float],
+    ) -> float:
+        try:
+            raw_close = float(daily_prices.get(code, {}).get("raw_close"))
+        except (TypeError, ValueError):
+            raw_close = 0.0
+        if raw_close > 0:
+            return raw_close
+        carried_close = last_raw_closes.get(code)
+        if carried_close is not None and carried_close > 0:
+            return carried_close
+        raise ValueError(f"missing_or_invalid_raw_close:{code}")
 
     @staticmethod
     def next_execution_date(signal_date: date, trading_days: Iterable[date]) -> date | None:
