@@ -13,6 +13,7 @@ from app.services.quant_research.data_snapshot_service import DataSnapshotServic
 from app.services.quant_research.backtest_run_service import (
     BacktestAlreadyRunningError,
     BacktestRunService,
+    BacktestTaskAlreadyActiveError,
 )
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/quant-research", tags=["quant-research"])
 _DEFAULT_STRATEGY_VERSION = "a_share_quality_value_momentum_v1"
 _historical_financial_jobs: dict[str, asyncio.Task] = {}
 _research_run_jobs: dict[str, asyncio.Task] = {}
+_backtest_jobs: dict[str, asyncio.Task] = {}
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +52,18 @@ def _backtest_service() -> BacktestRunService:
     from app.core.database import get_mongo_db
 
     return BacktestRunService(get_mongo_db())
+
+
+def _start_backtest_job(backtest_id: str) -> None:
+    async def run_job() -> None:
+        try:
+            await _backtest_service().execute(backtest_id)
+        except Exception:
+            logger.exception("策略研究回测后台任务异常: %s", backtest_id)
+        finally:
+            _backtest_jobs.pop(backtest_id, None)
+
+    _backtest_jobs[backtest_id] = asyncio.create_task(run_job())
 
 
 async def _research_symbols(symbols: list[str] | None) -> list[str]:
@@ -268,13 +282,28 @@ async def create_backtest(
     request: BacktestRunRequest, user: dict = Depends(get_current_user)
 ):
     try:
-        return ok(await _backtest_service().run(request.research_run_id))
-    except BacktestAlreadyRunningError as error:
-        raise HTTPException(status_code=409, detail="该研究运行的回测正在执行") from error
+        task = await _backtest_service().create_task(request.research_run_id)
+        _start_backtest_job(task["backtest_id"])
+        return ok(task)
+    except (BacktestTaskAlreadyActiveError, BacktestAlreadyRunningError) as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "该研究运行的回测正在执行",
+                "research_run_id": request.research_run_id,
+            },
+        ) from error
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/research-runs/{run_id}/backtests")
+async def list_backtests_for_research_run(
+    run_id: str, user: dict = Depends(get_current_user)
+):
+    return ok(await _backtest_service().list_for_research_run(run_id))
 
 
 @router.get("/backtests/{backtest_id}")

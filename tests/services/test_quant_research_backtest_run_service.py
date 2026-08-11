@@ -108,6 +108,22 @@ class ActiveTaskConstrainedBacktestsCollection(BacktestsCollection):
         self.inserted.append(document)
 
 
+class ExecutableBacktestsCollection:
+    def __init__(self, task):
+        self.task = dict(task)
+        self.updates = []
+
+    async def find_one(self, query, _projection):
+        assert query == {"backtest_id": self.task["backtest_id"]}
+        return dict(self.task)
+
+    async def update_one(self, query, update, upsert=False):
+        assert query == {"backtest_id": self.task["backtest_id"]}
+        assert upsert is False
+        self.updates.append(update)
+        self.task.update(update["$set"])
+
+
 def test_create_task_persists_queryable_queued_backtest():
     backtests = BacktestsCollection()
     service = BacktestRunService(
@@ -203,6 +219,79 @@ def test_list_for_research_run_returns_newest_task_first():
 
     assert [task["backtest_id"] for task in tasks] == ["newest", "oldest"]
     assert backtests.cursor.sort_args == ("created_at", -1)
+
+
+def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypatch):
+    backtests = ExecutableBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        redis_service=LockingRedisService("lock-token"),
+    )
+
+    async def completed_backtest(_research_run_id):
+        return {
+            "backtest_id": "legacy-result-id",
+            "metrics": {"fill_count": 2},
+            "equity_curve": [{"date": "2024-01-02", "equity": 100_000.0}],
+            "fills": [{"symbol": "600000"}],
+            "rejections": [],
+            "cash": 10.0,
+            "positions": {},
+            "market_data_version": {"status": "verified"},
+            "warning": "不含公司行动调整",
+        }
+
+    monkeypatch.setattr(service, "_run_unlocked", completed_backtest)
+
+    asyncio.run(service.execute("backtest-1"))
+
+    assert backtests.updates[0]["$set"] == {
+        "status": "running",
+        "stage": "loading_market_data",
+        "progress_percent": 5,
+        "started_at": backtests.updates[0]["$set"]["started_at"],
+        "error_summary": None,
+    }
+    assert backtests.updates[-1]["$set"]["status"] == "succeeded"
+    assert backtests.updates[-1]["$set"]["stage"] == "completed"
+    assert backtests.updates[-1]["$set"]["progress_percent"] == 100
+    assert backtests.updates[-1]["$set"]["metrics"]["fill_count"] == 2
+    assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
+    assert backtests.task["backtest_id"] == "backtest-1"
+
+
+def test_execute_marks_task_failed_with_error_summary(monkeypatch):
+    backtests = ExecutableBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        redis_service=LockingRedisService("lock-token"),
+    )
+
+    async def failed_backtest(_research_run_id):
+        raise ValueError("missing_or_invalid_raw_open")
+
+    monkeypatch.setattr(service, "_run_unlocked", failed_backtest)
+
+    asyncio.run(service.execute("backtest-1"))
+
+    assert backtests.updates[-1]["$set"]["status"] == "failed"
+    assert backtests.updates[-1]["$set"]["stage"] == "failed"
+    assert "missing_or_invalid_raw_open" in backtests.updates[-1]["$set"]["error_summary"]
+    assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
 
 
 def test_load_market_data_consumes_cursor_in_batches():
@@ -330,7 +419,7 @@ def test_backtest_run_uses_application_redis_client_by_default(monkeypatch):
 
 def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):
     class FakeBacktestService:
-        async def run(self, _research_run_id):
+        async def create_task(self, _research_run_id):
             raise BacktestAlreadyRunningError("run-1")
 
     monkeypatch.setattr(
@@ -349,3 +438,4 @@ def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):
         )
 
     assert error.value.status_code == 409
+    assert error.value.detail["research_run_id"] == "run-1"

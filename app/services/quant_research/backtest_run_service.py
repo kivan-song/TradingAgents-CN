@@ -85,6 +85,92 @@ class BacktestRunService:
         ).sort("created_at", -1).to_list(None)
         return [dict(document) for document in documents]
 
+    async def execute(self, backtest_id: str) -> None:
+        task = await self.get(backtest_id)
+        if task is None:
+            raise KeyError("backtest_not_found")
+
+        research_run_id = task["research_run_id"]
+        lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
+        redis_service = self.redis_service or RedisService(get_redis_client())
+        lock_value = await redis_service.acquire_lock(
+            lock_key, timeout=self.backtest_lock_timeout
+        )
+        if not lock_value:
+            raise BacktestAlreadyRunningError(research_run_id)
+
+        try:
+            await self.backtests.update_one(
+                {"backtest_id": backtest_id},
+                {
+                    "$set": {
+                        "status": "running",
+                        "stage": "loading_market_data",
+                        "progress_percent": 5,
+                        "started_at": datetime.now(timezone.utc),
+                        "error_summary": None,
+                    }
+                },
+            )
+            await self.backtests.update_one(
+                {"backtest_id": backtest_id},
+                {
+                    "$set": {
+                        "status": "running",
+                        "stage": "computing_backtest",
+                        "progress_percent": 60,
+                    }
+                },
+            )
+            result = await self._run_unlocked(research_run_id)
+            result_fields = (
+                "metrics",
+                "equity_curve",
+                "fills",
+                "rejections",
+                "cash",
+                "positions",
+                "market_data_version",
+                "warning",
+                "corporate_action_mode",
+                "execution_rules_version",
+            )
+            await self.backtests.update_one(
+                {"backtest_id": backtest_id},
+                {
+                    "$set": {
+                        "status": "succeeded",
+                        "stage": "completed",
+                        "progress_percent": 100,
+                        "finished_at": datetime.now(timezone.utc),
+                        "error_summary": None,
+                        **{
+                            field: result[field]
+                            for field in result_fields
+                            if field in result
+                        },
+                    }
+                },
+            )
+        except Exception as error:
+            logger.exception("策略研究回测任务执行失败: %s", backtest_id)
+            await self.backtests.update_one(
+                {"backtest_id": backtest_id},
+                {
+                    "$set": {
+                        "status": "failed",
+                        "stage": "failed",
+                        "finished_at": datetime.now(timezone.utc),
+                        "error_summary": f"{type(error).__name__}: {error}",
+                    }
+                },
+            )
+        finally:
+            try:
+                await redis_service.release_lock(lock_key, lock_value)
+            except Exception:
+                logger.exception("回测分布式锁释放失败: %s", lock_key)
+
     async def run(self, research_run_id: str) -> dict:
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
         redis_service = self.redis_service or RedisService(get_redis_client())
@@ -150,11 +236,7 @@ class BacktestRunService:
             "execution_rules_version": "raw_open_close_v1",
             **result,
         }
-        await self.backtests.update_one(
-            {"backtest_id": document["backtest_id"]}, {"$setOnInsert": document}, upsert=True
-        )
-        persisted = await self.backtests.find_one({"backtest_id": document["backtest_id"]}, {"_id": 0})
-        return dict(persisted)
+        return document
 
     async def get(self, backtest_id: str) -> dict | None:
         document = await self.backtests.find_one({"backtest_id": backtest_id}, {"_id": 0})

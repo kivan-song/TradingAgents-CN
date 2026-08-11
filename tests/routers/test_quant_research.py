@@ -6,7 +6,9 @@ from fastapi import HTTPException
 
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
 from app.routers.quant_research import (
+    BacktestRunRequest,
     cancel_research_run,
+    create_backtest,
     create_research_run,
     get_research_run,
     list_research_runs,
@@ -18,6 +20,7 @@ from app.routers.quant_research import (
     resume_research_run,
     router,
 )
+import app.routers.quant_research as quant_research_router
 
 
 def test_strategy_endpoint_returns_default_strategy_for_authenticated_user():
@@ -98,6 +101,35 @@ def test_resume_endpoint_returns_before_long_running_research_finishes(monkeypat
         assert FakeRunService.prepared == 1
         release.set()
         await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+
+def test_create_backtest_returns_queued_task_without_waiting_for_execution(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class FakeBacktestService:
+        async def create_task(self, _research_run_id):
+            return {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+
+        async def execute(self, _backtest_id):
+            started.set()
+            await release.wait()
+
+    async def scenario():
+        quant_research_router._backtest_jobs.clear()
+        monkeypatch.setattr(quant_research_router, "_backtest_service", lambda: FakeBacktestService())
+        response = await asyncio.wait_for(
+            create_backtest(BacktestRunRequest(research_run_id="run-1"), {"id": "user-1"}),
+            timeout=0.05,
+        )
+        assert response["data"]["status"] == "queued"
+        await asyncio.wait_for(started.wait(), timeout=0.05)
+        assert "backtest-1" in quant_research_router._backtest_jobs
+        release.set()
+        await asyncio.sleep(0)
+        assert "backtest-1" not in quant_research_router._backtest_jobs
 
     asyncio.run(scenario())
 
