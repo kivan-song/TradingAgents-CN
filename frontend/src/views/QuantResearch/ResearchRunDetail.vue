@@ -37,9 +37,18 @@
       </el-card>
 
       <el-card class="backtest-card" header="真实价格回测">
-        <el-alert title="成交使用下一交易日原始开盘价，净值使用原始收盘价；结果不含公司行动调整。" type="warning" :closable="false" show-icon />
-        <el-button class="backtest-button" type="primary" :disabled="creatingBacktest || !['succeeded', 'partial_success'].includes(currentRun.status)" :loading="creatingBacktest" @click="createBacktest">运行回测</el-button>
-        <el-alert v-if="backtestCreated" class="backtest-created" type="success" :closable="false" show-icon title="回测任务已创建，进入任务列表查看进度。" />
+        <el-alert title="成交使用下一交易日原始开盘价，净值使用原始收盘价；结果不含公司行为调整。" type="warning" :closable="false" show-icon />
+        <BacktestTaskList
+          class="backtest-task-list"
+          :tasks="backtestTasks"
+          :active-backtest-id="activeBacktestId"
+          :loading="loadingBacktests"
+          :creating="creatingBacktest"
+          :disable-create="backtestCreateDisabled"
+          @run="createBacktest"
+          @refresh="loadBacktests"
+          @view-result="openBacktestResult"
+        />
       </el-card>
 
       <el-card class="snapshot-card" header="候选股快照">
@@ -65,6 +74,8 @@
         </template>
         <el-empty v-else description="请选择一个已构建的信号日，查看其持久化候选股快照。" />
       </el-card>
+
+      <BacktestResultDrawer v-model="resultDrawerVisible" :result="backtestResult" :loading="loadingBacktestResult" />
     </template>
 
     <el-skeleton v-else :rows="8" animated />
@@ -75,7 +86,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { quantResearchApi, type FactorSnapshotResult, type ResearchRunDetail, type ResearchRunStatus } from '@/api/quantResearch'
+import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, type ResearchRunDetail, type ResearchRunStatus } from '@/api/quantResearch'
+import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
+import BacktestTaskList from './components/BacktestTaskList.vue'
+import { getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
 import { getResearchRunCounters } from '@/utils/quantResearchProgress'
 
 const props = defineProps<{ runId: string }>()
@@ -87,8 +101,15 @@ const snapshotResult = ref<FactorSnapshotResult | null>(null)
 const loadingRun = ref(false)
 const loadError = ref('')
 const creatingBacktest = ref(false)
-const backtestCreated = ref(false)
+const loadingBacktests = ref(false)
+const backtestTasks = ref<BacktestRunDetail[]>([])
+const activeBacktestId = ref<string>()
+const resultBacktestId = ref<string>()
+const resultDrawerVisible = ref(false)
+const loadingBacktestResult = ref(false)
+const backtestResult = ref<BacktestRunDetail | null>(null)
 let pollingTimer: ReturnType<typeof setInterval> | undefined
+let backtestPollingTimer: ReturnType<typeof setInterval> | undefined
 
 const activeStatuses: ResearchRunStatus[] = ['queued', 'running']
 const runCounters = computed(() => getResearchRunCounters(currentRun.value))
@@ -98,6 +119,11 @@ const progressStatus = computed(() => currentRun.value?.status === 'failed' ? 'e
 const canResume = computed(() => ['failed', 'partial_success', 'cancelled'].includes(currentRun.value?.status || ''))
 const canCancel = computed(() => activeStatuses.includes(currentRun.value?.status || 'cancelled'))
 const latestFailedError = computed(() => currentRun.value?.failed_signal_dates?.at(-1)?.error || '')
+const backtestCreateDisabled = computed(() =>
+  creatingBacktest.value ||
+  !['succeeded', 'partial_success'].includes(currentRun.value?.status || '') ||
+  backtestTasks.value.some((task) => task.status === 'queued' || task.status === 'running')
+)
 const estimatedRemaining = computed(() => {
   const run = currentRun.value
   if (!run || run.completed_signal_dates <= 0 || !run.total_signal_dates || !run.created_at) return '暂无足够进度估算'
@@ -111,12 +137,48 @@ const statusTagType = (value: ResearchRunStatus): 'success' | 'warning' | 'info'
   if (value === 'failed') return 'danger'
   return 'info'
 }
-const stageLabel = (value: string) => ({ planning: '规划日期', loading_data: '加载点时数据', calculating_factors: '计算因子', writing_snapshots: '写入快照', summarizing: '汇总结论' } as Record<string, string>)[value] || value
+const stageLabel = (value: string) => ({ planning: '规划日期', loading_data: '加载点时数据', calculating_factors: '计算因子', writing_snapshots: '写入快照', summarizing: '汇总结算' } as Record<string, string>)[value] || value
 const factorLabel = (value: string | number) => ({ quality_score: '质量', value_score: '估值', momentum_score: '动量', composite_score: '综合' } as Record<string, string>)[String(value)] || String(value)
-const formatTime = (value: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
+const formatTime = (value: string | null | undefined) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 const goBack = () => router.push({ name: 'QuantResearchHome' })
 const stopPolling = () => { if (pollingTimer) { clearInterval(pollingTimer); pollingTimer = undefined } }
 const startPolling = () => { stopPolling(); if (currentRun.value && activeStatuses.includes(currentRun.value.status)) pollingTimer = setInterval(loadRun, 3000) }
+const stopBacktestPolling = () => {
+  if (backtestPollingTimer) {
+    clearInterval(backtestPollingTimer)
+    backtestPollingTimer = undefined
+  }
+}
+const startBacktestPolling = () => {
+  if (!activeBacktestId.value || backtestPollingTimer) return
+  backtestPollingTimer = setInterval(() => { void loadBacktests() }, 3000)
+}
+const applyBacktestRecoveryState = () => {
+  const recovery = getBacktestRecoveryState(backtestTasks.value)
+  activeBacktestId.value = recovery.activeBacktestId
+  resultBacktestId.value = recovery.resultBacktestId
+  if (recovery.shouldPoll) startBacktestPolling()
+  else stopBacktestPolling()
+}
+const loadBacktests = async () => {
+  if (!props.runId) return
+  loadingBacktests.value = true
+  try {
+    backtestTasks.value = (await quantResearchApi.listBacktests(props.runId)).data
+    applyBacktestRecoveryState()
+  } catch (_error) {
+    ElMessage.error('回测任务列表加载失败，请稍后刷新重试。')
+  } finally {
+    loadingBacktests.value = false
+  }
+}
+const upsertBacktestTask = (task: BacktestRunDetail) => {
+  const existingIndex = backtestTasks.value.findIndex(({ backtest_id }) => backtest_id === task.backtest_id)
+  if (existingIndex >= 0) backtestTasks.value.splice(existingIndex, 1, task)
+  else backtestTasks.value.unshift(task)
+  backtestTasks.value.sort((left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime())
+  applyBacktestRecoveryState()
+}
 const refreshSnapshotDates = async () => {
   if (!currentRun.value?.strategy_version || !currentRun.value.data_version) return
   const response = await quantResearchApi.getSnapshotDates(currentRun.value.strategy_version, currentRun.value.data_version)
@@ -129,11 +191,12 @@ const loadRun = async () => {
   loadError.value = ''
   try {
     currentRun.value = (await quantResearchApi.getResearchRun(props.runId)).data
-    await refreshSnapshotDates()
+    await Promise.all([refreshSnapshotDates(), loadBacktests()])
     startPolling()
   } catch (_error) {
     currentRun.value = null
     stopPolling()
+    stopBacktestPolling()
     loadError.value = '未找到该研究运行，或暂时无法加载。请返回列表后重试。'
   } finally { loadingRun.value = false }
 }
@@ -151,13 +214,41 @@ const cancelRun = async () => {
   ElMessage.success('已请求取消研究运行。')
 }
 const createBacktest = async () => {
-  if (!currentRun.value) return
+  if (!currentRun.value || backtestCreateDisabled.value) return
   creatingBacktest.value = true
   try {
-    await quantResearchApi.createBacktest(currentRun.value.run_id)
-    backtestCreated.value = true
-    ElMessage.success('回测任务已创建，可在任务列表查看进度。')
+    const task = (await quantResearchApi.createBacktest(currentRun.value.run_id)).data
+    upsertBacktestTask(task)
+    ElMessage.success('回测任务已创建，正在后台执行。')
+  } catch (error) {
+    await loadBacktests()
+    if (activeBacktestId.value) {
+      ElMessage.success('已恢复正在执行的任务。')
+    } else {
+      const responseStatus = (error as { response?: { status?: number } })?.response?.status
+      const errorCode = (error as { code?: string })?.code
+      if (responseStatus === 409 || errorCode === 'ECONNABORTED') {
+        ElMessage.warning('创建请求未返回结果，已刷新任务列表；请确认任务状态后再操作。')
+      } else {
+        ElMessage.error('创建回测任务失败，请刷新任务列表后重试。')
+      }
+    }
   } finally { creatingBacktest.value = false }
+}
+const openBacktestResult = async (backtestId: string) => {
+  resultBacktestId.value = backtestId
+  resultDrawerVisible.value = true
+  loadingBacktestResult.value = true
+  try {
+    const result = (await quantResearchApi.getBacktest(backtestId)).data
+    backtestResult.value = result
+    upsertBacktestTask(result)
+  } catch (_error) {
+    backtestResult.value = null
+    ElMessage.error('回测结果加载失败，请稍后重试。')
+  } finally {
+    loadingBacktestResult.value = false
+  }
 }
 const isSnapshotDateDisabled = (value: Date) => !snapshotDates.value.includes(`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`)
 const loadSnapshots = async () => {
@@ -165,9 +256,17 @@ const loadSnapshots = async () => {
   snapshotResult.value = (await quantResearchApi.getSnapshots(currentRun.value.strategy_version, currentRun.value.data_version, signalDate.value)).data
 }
 
-watch(() => props.runId, () => { backtestCreated.value = false; void loadRun() })
+watch(() => props.runId, () => {
+  stopBacktestPolling()
+  backtestTasks.value = []
+  activeBacktestId.value = undefined
+  resultBacktestId.value = undefined
+  backtestResult.value = null
+  resultDrawerVisible.value = false
+  void loadRun()
+})
 onMounted(() => { void loadRun() })
-onBeforeUnmount(stopPolling)
+onBeforeUnmount(() => { stopPolling(); stopBacktestPolling() })
 </script>
 
 <style scoped lang="scss">
@@ -177,6 +276,6 @@ onBeforeUnmount(stopPolling)
 .page-header h1 { margin: 4px 0 0; font-size: 24px; }
 .page-header p, .snapshot-hint { margin: 6px 0 0; color: var(--el-text-color-secondary); }
 .run-details, .preview-summary { margin-top: 16px; }
-.run-actions, .backtest-button, .backtest-created { margin-top: 16px; }
+.run-actions, .backtest-task-list { margin-top: 16px; }
 .factor-scores { display: flex; flex-wrap: wrap; gap: 4px; }
 </style>
