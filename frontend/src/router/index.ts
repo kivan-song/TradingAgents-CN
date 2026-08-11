@@ -395,8 +395,15 @@ const routes: RouteRecordRaw[] = [
       {
         path: '',
         name: 'QuantResearchHome',
-        component: () => import('@/views/QuantResearch/index.vue'),
+        component: () => import('@/views/QuantResearch/ResearchRunList.vue'),
         meta: { title: '策略研究', requiresAuth: true }
+      },
+      {
+        path: 'runs/:runId',
+        name: 'QuantResearchRunDetail',
+        component: () => import('@/views/QuantResearch/ResearchRunDetail.vue'),
+        props: true,
+        meta: { title: '研究运行详情', requiresAuth: true, hideInMenu: true }
       }
     ]
   },
