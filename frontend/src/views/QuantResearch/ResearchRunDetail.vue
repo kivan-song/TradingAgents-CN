@@ -114,6 +114,8 @@ const backtestResult = ref<BacktestRunDetail | null>(null)
 let pollingTimer: ReturnType<typeof setInterval> | undefined
 let backtestPollingScheduler: BacktestPollingScheduler | undefined
 let loadingBacktestResultId: string | undefined
+let backtestRequestGeneration = 0
+let isBacktestViewMounted = false
 const automaticallyOpenedBacktestIds = new Set<string>()
 
 const activeStatuses: ResearchRunStatus[] = ['queued', 'running']
@@ -182,14 +184,24 @@ const applyBacktestRecoveryState = () => {
 }
 const loadBacktests = async (mode: 'initial' | 'manual' | 'polling') => {
   if (!props.runId) return
+  const requestRunId = props.runId
+  const requestGeneration = backtestRequestGeneration
+  const isCurrentRequest = () =>
+    isBacktestViewMounted &&
+    requestGeneration === backtestRequestGeneration &&
+    props.runId === requestRunId
   if (mode === 'polling') refreshingBacktests.value = true
   else loadingBacktests.value = true
   try {
-    backtestTasks.value = (await quantResearchApi.listBacktests(props.runId)).data
+    const response = await quantResearchApi.listBacktests(requestRunId)
+    if (!isCurrentRequest()) return
+    backtestTasks.value = response.data
     applyBacktestRecoveryState()
   } catch (_error) {
+    if (!isCurrentRequest()) return
     ElMessage.error('回测任务列表加载失败，请稍后刷新重试。')
   } finally {
+    if (!isCurrentRequest()) return
     if (mode === 'polling') refreshingBacktests.value = false
     else loadingBacktests.value = false
   }
@@ -290,6 +302,7 @@ const loadSnapshots = async () => {
 }
 
 watch(() => props.runId, () => {
+  backtestRequestGeneration += 1
   stopBacktestPolling()
   backtestTasks.value = []
   activeBacktestId.value = undefined
@@ -300,8 +313,16 @@ watch(() => props.runId, () => {
   automaticallyOpenedBacktestIds.clear()
   void loadRun()
 })
-onMounted(() => { void loadRun() })
-onBeforeUnmount(() => { stopPolling(); stopBacktestPolling() })
+onMounted(() => {
+  isBacktestViewMounted = true
+  void loadRun()
+})
+onBeforeUnmount(() => {
+  isBacktestViewMounted = false
+  backtestRequestGeneration += 1
+  stopPolling()
+  stopBacktestPolling()
+})
 </script>
 
 <style scoped lang="scss">
