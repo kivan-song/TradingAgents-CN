@@ -281,17 +281,28 @@ async def cancel_research_run(run_id: str, user: dict = Depends(get_current_user
 async def create_backtest(
     request: BacktestRunRequest, user: dict = Depends(get_current_user)
 ):
+    service = _backtest_service()
     try:
-        task = await _backtest_service().create_task(request.research_run_id)
+        task = await service.create_task(request.research_run_id)
         _start_backtest_job(task["backtest_id"])
         return ok(task)
     except (BacktestTaskAlreadyActiveError, BacktestAlreadyRunningError) as error:
+        detail = {
+            "message": "该研究运行的回测正在执行",
+            "research_run_id": request.research_run_id,
+        }
+        list_for_research_run = getattr(service, "list_for_research_run", None)
+        if callable(list_for_research_run):
+            tasks = await list_for_research_run(request.research_run_id)
+            active_task = next(
+                (task for task in tasks if task.get("status") in {"queued", "running"}),
+                None,
+            )
+            if active_task and active_task.get("backtest_id"):
+                detail["backtest_id"] = active_task["backtest_id"]
         raise HTTPException(
             status_code=409,
-            detail={
-                "message": "该研究运行的回测正在执行",
-                "research_run_id": request.research_run_id,
-            },
+            detail=detail,
         ) from error
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

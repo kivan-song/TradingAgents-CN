@@ -89,7 +89,7 @@ import { ElMessage } from 'element-plus'
 import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, type ResearchRunDetail, type ResearchRunStatus } from '@/api/quantResearch'
 import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
 import BacktestTaskList from './components/BacktestTaskList.vue'
-import { getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
+import { getBacktestAutoOpenState, getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
 import { getResearchRunCounters } from '@/utils/quantResearchProgress'
 
 const props = defineProps<{ runId: string }>()
@@ -110,6 +110,8 @@ const loadingBacktestResult = ref(false)
 const backtestResult = ref<BacktestRunDetail | null>(null)
 let pollingTimer: ReturnType<typeof setInterval> | undefined
 let backtestPollingTimer: ReturnType<typeof setInterval> | undefined
+let loadingBacktestResultId: string | undefined
+const automaticallyOpenedBacktestIds = new Set<string>()
 
 const activeStatuses: ResearchRunStatus[] = ['queued', 'running']
 const runCounters = computed(() => getResearchRunCounters(currentRun.value))
@@ -154,11 +156,24 @@ const startBacktestPolling = () => {
   backtestPollingTimer = setInterval(() => { void loadBacktests() }, 3000)
 }
 const applyBacktestRecoveryState = () => {
+  const previousActiveBacktestId = activeBacktestId.value
   const recovery = getBacktestRecoveryState(backtestTasks.value)
   activeBacktestId.value = recovery.activeBacktestId
   resultBacktestId.value = recovery.resultBacktestId
   if (recovery.shouldPoll) startBacktestPolling()
   else stopBacktestPolling()
+
+  const autoOpenState = getBacktestAutoOpenState(
+    backtestTasks.value,
+    previousActiveBacktestId,
+    automaticallyOpenedBacktestIds
+  )
+  if (autoOpenState.backtestId) {
+    void openBacktestResult(autoOpenState.backtestId, {
+      automatic: true,
+      notifyCompletion: autoOpenState.shouldNotifyCompletion
+    })
+  }
 }
 const loadBacktests = async () => {
   if (!props.runId) return
@@ -236,19 +251,29 @@ const createBacktest = async () => {
     }
   } finally { creatingBacktest.value = false }
 }
-const openBacktestResult = async (backtestId: string) => {
+const openBacktestResult = async (
+  backtestId: string,
+  options: { automatic?: boolean; notifyCompletion?: boolean } = {}
+) => {
+  if (loadingBacktestResultId === backtestId) return
+  if (options.automatic && automaticallyOpenedBacktestIds.has(backtestId)) return
+
+  automaticallyOpenedBacktestIds.add(backtestId)
   resultBacktestId.value = backtestId
   resultDrawerVisible.value = true
   loadingBacktestResult.value = true
+  loadingBacktestResultId = backtestId
   try {
     const result = (await quantResearchApi.getBacktest(backtestId)).data
     backtestResult.value = result
     upsertBacktestTask(result)
+    if (options.notifyCompletion) ElMessage.success('回测已完成，正在展示最新结果。')
   } catch (_error) {
     backtestResult.value = null
     ElMessage.error('回测结果加载失败，请稍后重试。')
   } finally {
     loadingBacktestResult.value = false
+    loadingBacktestResultId = undefined
   }
 }
 const isSnapshotDateDisabled = (value: Date) => !snapshotDates.value.includes(`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`)
@@ -264,6 +289,8 @@ watch(() => props.runId, () => {
   resultBacktestId.value = undefined
   backtestResult.value = null
   resultDrawerVisible.value = false
+  loadingBacktestResultId = undefined
+  automaticallyOpenedBacktestIds.clear()
   void loadRun()
 })
 onMounted(() => { void loadRun() })

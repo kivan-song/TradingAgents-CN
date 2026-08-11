@@ -16,6 +16,11 @@
         <section>
           <h3>结果来源与复现信息</h3>
           <el-descriptions :column="1" border>
+            <el-descriptions-item label="关联研究运行">{{ displayValue(result.research_run_id) }}</el-descriptions-item>
+            <el-descriptions-item label="策略版本">{{ displayValue(result.strategy_version) }}</el-descriptions-item>
+            <el-descriptions-item label="数据版本">{{ displayValue(result.data_version) }}</el-descriptions-item>
+            <el-descriptions-item label="研究区间">{{ formatDateRange(result.start_date, result.end_date) }}</el-descriptions-item>
+            <el-descriptions-item label="调仓频率">{{ displayValue(result.frequency) }}</el-descriptions-item>
             <el-descriptions-item label="市场数据版本">{{ displayValue(result.market_data_version) }}</el-descriptions-item>
             <el-descriptions-item label="公司行为处理">{{ displayValue(result.corporate_action_mode) }}</el-descriptions-item>
             <el-descriptions-item label="执行规则版本">{{ displayValue(result.execution_rules_version) }}</el-descriptions-item>
@@ -48,6 +53,8 @@ const formatPercent = (value: number | null | undefined) => value == null || !Nu
 const formatNumber = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '-' : value.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const formatCurrency = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '-' : `¥${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
 const formatTime = (value: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
+const formatDateRange = (startDate: string | undefined, endDate: string | undefined) =>
+  startDate || endDate ? `${startDate || '-'} 至 ${endDate || '-'}` : '-'
 const displayValue = (value: unknown) => {
   if (value == null || value === '') return '-'
   return typeof value === 'object' ? JSON.stringify(value) : String(value)

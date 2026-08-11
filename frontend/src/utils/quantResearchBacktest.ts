@@ -12,6 +12,11 @@ export interface BacktestRecoveryState {
   shouldPoll: boolean
 }
 
+export interface BacktestAutoOpenState {
+  backtestId?: string
+  shouldNotifyCompletion: boolean
+}
+
 const newestFirst = (left: BacktestRecoveryTask, right: BacktestRecoveryTask) =>
   new Date(right.created_at).getTime() - new Date(left.created_at).getTime()
 
@@ -33,4 +38,21 @@ export const getBacktestRecoveryState = (
   return resultTask
     ? { resultBacktestId: resultTask.backtest_id, shouldPoll: false }
     : { shouldPoll: false }
+}
+
+export const getBacktestAutoOpenState = (
+  tasks: BacktestRecoveryTask[],
+  previousActiveBacktestId: string | undefined,
+  automaticallyOpenedBacktestIds: ReadonlySet<string>
+): BacktestAutoOpenState => {
+  const { resultBacktestId } = getBacktestRecoveryState(tasks)
+
+  if (!resultBacktestId || automaticallyOpenedBacktestIds.has(resultBacktestId)) {
+    return { shouldNotifyCompletion: false }
+  }
+
+  return {
+    backtestId: resultBacktestId,
+    shouldNotifyCompletion: previousActiveBacktestId === resultBacktestId
+  }
 }

@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
+from app.services.quant_research.backtest_run_service import BacktestTaskAlreadyActiveError
 from app.routers.quant_research import (
     BacktestRunRequest,
     cancel_research_run,
@@ -132,6 +133,36 @@ def test_create_backtest_returns_queued_task_without_waiting_for_execution(monke
         assert "backtest-1" not in quant_research_router._backtest_jobs
 
     asyncio.run(scenario())
+
+
+def test_create_backtest_conflict_returns_active_backtest_id(monkeypatch):
+    class FakeBacktestService:
+        async def create_task(self, _research_run_id):
+            raise BacktestTaskAlreadyActiveError("run-1")
+
+        async def list_for_research_run(self, research_run_id):
+            assert research_run_id == "run-1"
+            return [
+                {"backtest_id": "finished", "status": "succeeded"},
+                {"backtest_id": "active", "status": "running"},
+            ]
+
+    service = FakeBacktestService()
+    monkeypatch.setattr(quant_research_router, "_backtest_service", lambda: service)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            create_backtest(
+                BacktestRunRequest(research_run_id="run-1"), {"id": "user-1"}
+            )
+        )
+
+    assert error.value.status_code == 409
+    assert error.value.detail == {
+        "message": "该研究运行的回测正在执行",
+        "research_run_id": "run-1",
+        "backtest_id": "active",
+    }
 
 
 def test_snapshot_endpoints_read_ranked_data_with_a_hard_limit(monkeypatch):

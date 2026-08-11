@@ -120,6 +120,11 @@ export interface BacktestRunDetail {
   rejections?: Array<Record<string, unknown>> | null
   cash?: number
   positions?: Record<string, number>
+  strategy_version?: string
+  data_version?: string
+  start_date?: string
+  end_date?: string
+  frequency?: string
   market_data_version?: Record<string, unknown>
   warning?: string
   corporate_action_mode?: string
