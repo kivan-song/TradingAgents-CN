@@ -138,3 +138,19 @@ def test_backtest_carries_forward_last_close_for_held_stock_without_daily_quote(
     )
 
     assert result["equity_curve"][1]["equity"] == result["equity_curve"][0]["equity"]
+
+
+def test_backtest_defers_rebalance_until_all_target_stocks_have_open_prices():
+    result = BacktestService().run(
+        trading_days=[date(2022, 4, 18), date(2022, 4, 25), date(2022, 4, 29)],
+        rebalance_targets={date(2022, 4, 15): ["600449"]},
+        prices_by_date={
+            date(2022, 4, 18): {},
+            date(2022, 4, 25): {},
+            date(2022, 4, 29): {"600449": {"raw_open": 14.96, "raw_close": 13.04}},
+        },
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["fills"][0]["execution_date"] == date(2022, 4, 29)

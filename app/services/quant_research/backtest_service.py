@@ -19,11 +19,9 @@ class BacktestService:
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
 
-        execution_targets: dict[date, list[str]] = {}
-        for signal_date, targets in rebalance_targets.items():
-            execution_date = self.next_execution_date(signal_date, sessions)
-            if execution_date is not None:
-                execution_targets[execution_date] = list(targets)
+        pending_signals = sorted(rebalance_targets.items())
+        pending_targets: list[str] | None = None
+        next_signal_index = 0
 
         cash = float(initial_cash)
         positions: dict[str, int] = {}
@@ -41,7 +39,20 @@ class BacktestService:
                     continue
                 if raw_close > 0:
                     last_raw_closes[code] = raw_close
-            targets = execution_targets.get(session)
+            while (
+                next_signal_index < len(pending_signals)
+                and pending_signals[next_signal_index][0] < session
+            ):
+                pending_targets = list(pending_signals[next_signal_index][1])
+                next_signal_index += 1
+
+            targets = pending_targets
+            required_codes = set(positions) | set(targets or [])
+            if targets is not None and not all(
+                self._has_valid_raw_price(daily_prices, code, "raw_open")
+                for code in required_codes
+            ):
+                targets = None
             if targets is not None:
                 execution_codes = sorted(set(positions) | set(targets))
                 execution_prices = {
@@ -69,6 +80,7 @@ class BacktestService:
                         for rejection in execution_result["rejections"]
                     ]
                 )
+                pending_targets = None
 
             if positions:
                 close_value = sum(
@@ -80,6 +92,20 @@ class BacktestService:
                 equity_curve.append(
                     {"trade_date": session, "equity": round(cash + close_value, 2)}
                 )
+
+        if pending_targets is not None:
+            final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
+            required_codes = set(positions) | set(pending_targets)
+            missing_code = next(
+                (
+                    code
+                    for code in sorted(required_codes)
+                    if not self._has_valid_raw_price(final_prices, code, "raw_open")
+                ),
+                None,
+            )
+            if missing_code is not None:
+                raise ValueError(f"missing_or_invalid_raw_open:{missing_code}")
 
         return {
             "cash": round(cash, 2),
@@ -162,6 +188,13 @@ class BacktestService:
         if price <= 0:
             raise ValueError(f"missing_or_invalid_{field}:{code}")
         return price
+
+    @staticmethod
+    def _has_valid_raw_price(daily_prices: dict[str, dict], code: str, field: str) -> bool:
+        try:
+            return float(daily_prices.get(code, {}).get(field)) > 0
+        except (TypeError, ValueError):
+            return False
 
     @classmethod
     def _close_price_with_carry_forward(
