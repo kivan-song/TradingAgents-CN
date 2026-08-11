@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -62,6 +62,89 @@ class RunsCollection:
     async def find_one(self, _query, _projection):
         self.called = True
         return self.result
+
+
+class BacktestsCollection:
+    def __init__(self, rows=None):
+        self.rows = rows or []
+        self.inserted = []
+
+    async def insert_one(self, document):
+        self.inserted.append(document)
+
+    def find(self, query, projection):
+        assert query == {"research_run_id": "run-1"}
+        assert projection == {"_id": 0}
+        self.cursor = BacktestsCursor(self.rows)
+        return self.cursor
+
+
+class BacktestsCursor:
+    def __init__(self, rows):
+        self.rows = rows
+        self.sort_args = None
+
+    def sort(self, field, direction):
+        self.sort_args = (field, direction)
+        return self
+
+    async def to_list(self, _limit):
+        return self.rows
+
+
+def test_create_task_persists_queryable_queued_backtest():
+    backtests = BacktestsCollection()
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-1",
+                    "strategy_version": "strategy-v1",
+                    "data_version": "data-v1",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "start_date": "2024-01-01",
+                    "end_date": "2024-12-31",
+                    "frequency": "monthly",
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    task = asyncio.run(service.create_task("run-1"))
+
+    assert task["research_run_id"] == "run-1"
+    assert task["status"] == "queued"
+    assert task["progress_percent"] == 0
+    assert task["backtest_id"]
+    assert task["strategy_version"] == "strategy-v1"
+    assert task["created_at"].tzinfo == timezone.utc
+    assert backtests.inserted == [task]
+
+
+def test_list_for_research_run_returns_newest_task_first():
+    backtests = BacktestsCollection(
+        [
+            {"backtest_id": "newest", "created_at": datetime(2024, 1, 2, tzinfo=timezone.utc)},
+            {"backtest_id": "oldest", "created_at": datetime(2024, 1, 1, tzinfo=timezone.utc)},
+        ]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    tasks = asyncio.run(service.list_for_research_run("run-1"))
+
+    assert [task["backtest_id"] for task in tasks] == ["newest", "oldest"]
+    assert backtests.cursor.sort_args == ("created_at", -1)
 
 
 def test_load_market_data_consumes_cursor_in_batches():

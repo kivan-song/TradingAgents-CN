@@ -32,3 +32,26 @@ def test_database_indexes_supports_candidate_snapshot_quote_sorting():
     assert [("trade_date", -1)] in [keys for keys, _kwargs in quotes.indexes]
     assert [("ann_date", -1)] in [keys for keys, _kwargs in financials.indexes]
     assert [("ann_date_key", 1), ("symbol", 1)] in [keys for keys, _kwargs in financials.indexes]
+
+
+def test_database_indexes_supports_querying_backtest_tasks_by_research_run():
+    backtests = FakeCollection()
+    database = {
+        "stock_basic_info": FakeCollection(),
+        "market_quotes": FakeCollection(),
+        "stock_daily_quotes": FakeCollection(),
+        "stock_financial_data": FakeCollection(),
+        "quant_research_runs": FakeCollection(),
+        "quant_research_factor_snapshots": FakeCollection(),
+        "quant_research_backtests": backtests,
+    }
+
+    asyncio.run(create_database_indexes(database))
+
+    assert ([('backtest_id', 1)], {'unique': True}) in backtests.indexes
+    assert [("research_run_id", 1), ("created_at", -1)] in [
+        keys for keys, _kwargs in backtests.indexes
+    ]
+    assert [("research_run_id", 1), ("status", 1)] in [
+        keys for keys, _kwargs in backtests.indexes
+    ]

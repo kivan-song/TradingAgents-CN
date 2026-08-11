@@ -30,6 +30,14 @@ class ResearchRunStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class BacktestRunStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class ResearchRunStage(str, Enum):
     PLANNING = "planning"
     LOADING_DATA = "loading_data"
@@ -73,6 +81,23 @@ class ResearchRunDetail(BaseModel):
     heartbeat_at: datetime | None = None
     error_summary: str | None = None
     universe_mode: str = "transitional"
+
+
+class BacktestRunDetail(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    backtest_id: str
+    research_run_id: str
+    status: BacktestRunStatus = BacktestRunStatus.QUEUED
+    stage: str = "queued"
+    progress_percent: int = Field(default=0, ge=0, le=100)
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error_summary: str | None = None
+    metrics: dict | None = None
+    equity_curve: list[dict] | None = None
+    fills: list[dict] | None = None
 
 
 class FactorSnapshotResponse(BaseModel):

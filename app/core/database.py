@@ -406,6 +406,8 @@ async def create_database_indexes(db):
         backtests = db["quant_research_backtests"]
         await backtests.create_index([("backtest_id", 1)], unique=True)
         await backtests.create_index([("experiment_id", 1)])
+        await backtests.create_index([("research_run_id", 1), ("created_at", -1)])
+        await backtests.create_index([("research_run_id", 1), ("status", 1)])
 
         # market_quotes 的索引
         market_quotes = db["market_quotes"]

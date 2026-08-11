@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import logging
 from typing import Any
+from uuid import uuid4
 
 from app.core.database import get_redis_client
 from app.core.redis_client import RedisService
@@ -32,6 +33,48 @@ class BacktestRunService:
         self.runs = database["quant_research_runs"]
         self.snapshots = database["quant_research_factor_snapshots"]
         self.quotes = database["stock_daily_quotes"]
+
+    async def create_task(self, research_run_id: str) -> dict:
+        research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
+        if research_run is None:
+            raise KeyError("research_run_not_found")
+
+        reproducible_fields = (
+            "experiment_id",
+            "definition_hash",
+            "strategy_version",
+            "data_version",
+            "research_source",
+            "start_date",
+            "end_date",
+            "frequency",
+            "universe_mode",
+            "execution_rules_version",
+        )
+        document = {
+            "backtest_id": f"backtest-{uuid4().hex}",
+            "research_run_id": research_run_id,
+            "status": "queued",
+            "stage": "queued",
+            "progress_percent": 0,
+            "created_at": datetime.now(timezone.utc),
+            "started_at": None,
+            "finished_at": None,
+            "error_summary": None,
+            **{
+                field: research_run[field]
+                for field in reproducible_fields
+                if field in research_run
+            },
+        }
+        await self.backtests.insert_one(document)
+        return document
+
+    async def list_for_research_run(self, research_run_id: str) -> list[dict]:
+        documents = await self.backtests.find(
+            {"research_run_id": research_run_id}, {"_id": 0}
+        ).sort("created_at", -1).to_list(None)
+        return [dict(document) for document in documents]
 
     async def run(self, research_run_id: str) -> dict:
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
