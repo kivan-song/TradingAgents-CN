@@ -77,6 +77,7 @@ class BacktestRunService:
             await self.backtests.insert_one(document)
         except DuplicateKeyError as error:
             raise BacktestTaskAlreadyActiveError(research_run_id) from error
+        document.pop("_id", None)
         return document
 
     async def list_for_research_run(self, research_run_id: str) -> list[dict]:
@@ -220,7 +221,8 @@ class BacktestRunService:
             research_run["start_date"], self._as_date(research_run["end_date"]) + timedelta(days=31)
         )
         if data_version["status"] != "verified":
-            raise ValueError("data_version_unverified")
+            reason = data_version.get("reason", "unknown")
+            raise ValueError(f"data_version_unverified:{reason}")
         result = BacktestService().run(
             trading_days, rebalance_targets, prices_by_date, 100_000.0, self.cost_rules
         )
@@ -271,7 +273,7 @@ class BacktestRunService:
     async def _load_market_data(self, start_date: Any, end_date: Any) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
         cursor = self.quotes.find(
             {"period": "daily", "data_source": "tushare", "trade_date": {"$gte": str(start_date), "$lte": str(end_date)}},
-            {"_id": 0, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "updated_at": 1},
+            {"_id": 1, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "updated_at": 1},
         ).batch_size(self.market_data_batch_size)
         prices: dict[date, dict[str, dict]] = {}
         latest_updated = ""
@@ -279,18 +281,31 @@ class BacktestRunService:
         has_missing_updated_at = False
         async for row in cursor:
             has_rows = True
-            if not row.get("updated_at"):
+            updated_at = row.get("updated_at")
+            if not updated_at:
+                object_id = row.get("_id")
+                updated_at = getattr(object_id, "generation_time", None)
+            if not updated_at:
                 has_missing_updated_at = True
             trade_date = self._as_date(row["trade_date"])
             code = str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6)
             prices.setdefault(trade_date, {})[code] = row
-            if row.get("updated_at"):
-                latest_updated = max(latest_updated, str(row["updated_at"]))
-        if not has_rows or has_missing_updated_at:
-            return [], {}, {"status": "unverified"}
+            if updated_at:
+                latest_updated = max(latest_updated, str(updated_at))
+        version = {
+            "status": "unverified",
+            "source": "tushare",
+            "covered_start": str(start_date),
+            "covered_end": str(end_date),
+        }
+        if not has_rows:
+            return [], {}, {**version, "reason": "no_market_data"}
+        if has_missing_updated_at:
+            return [], {}, {**version, "reason": "missing_updated_at"}
         return sorted(prices), prices, {
-            "status": "verified", "source": "tushare", "covered_start": str(start_date),
-            "covered_end": str(end_date), "maximum_updated_at": latest_updated,
+            **version,
+            "status": "verified",
+            "maximum_updated_at": latest_updated,
         }
 
     @staticmethod

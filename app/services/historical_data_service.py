@@ -5,7 +5,7 @@
 """
 import asyncio
 import logging
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from typing import Dict, Any, List, Optional, Union
 import pandas as pd
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -338,6 +338,7 @@ class HistoricalDataService:
             "trade_date": HistoricalDataService._normalize_research_trade_date(row["trade_date"]),
             "data_source": "tushare",
             "period": "daily",
+            "updated_at": datetime.now(timezone.utc),
             "adj_factor": factor,
             "validation": {"status": "pending"},
         }

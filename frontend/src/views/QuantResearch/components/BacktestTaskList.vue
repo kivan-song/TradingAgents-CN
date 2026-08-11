@@ -60,6 +60,7 @@
 
 <script setup lang="ts">
 import type { BacktestRunDetail, BacktestRunStatus } from '@/api/quantResearch'
+import { formatBacktestTime } from '@/utils/quantResearchBacktest'
 import { getBacktestTaskViewState } from '@/utils/backtestTaskViewState'
 
 withDefaults(defineProps<{
@@ -83,7 +84,7 @@ const emit = defineEmits<{
 
 const isActive = (task: BacktestRunDetail) => task.status === 'queued' || task.status === 'running'
 const safeProgress = (value: number) => Math.max(0, Math.min(100, Math.round(value || 0)))
-const formatTime = (value: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
+const formatTime = formatBacktestTime
 const formatElapsed = (startedAt: string) => {
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000))
   const minutes = Math.floor(elapsedSeconds / 60)

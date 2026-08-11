@@ -2,6 +2,7 @@ import asyncio
 from datetime import date, datetime, timezone
 
 import pytest
+from bson import ObjectId
 
 from app.routers.quant_research import create_backtest
 from app.routers.quant_research import BacktestRunRequest
@@ -71,6 +72,7 @@ class BacktestsCollection:
         self.inserted = []
 
     async def insert_one(self, document):
+        document["_id"] = ObjectId()
         self.inserted.append(document)
 
     def find(self, query, projection):
@@ -152,6 +154,7 @@ def test_create_task_persists_queryable_queued_backtest():
     assert task["status"] == "queued"
     assert task["progress_percent"] == 0
     assert task["backtest_id"]
+    assert "_id" not in task
     assert task["strategy_version"] == "strategy-v1"
     assert task["created_at"].tzinfo == timezone.utc
     assert backtests.inserted == [task]
@@ -360,6 +363,87 @@ def test_load_market_data_consumes_cursor_in_batches():
         "covered_start": "2024-01-01",
         "covered_end": "2024-01-31",
         "maximum_updated_at": "2024-02-02T00:00:00+00:00",
+    }
+
+
+def test_load_market_data_reports_missing_updated_at_reason():
+    cursor = CursorThatRequiresBatchIteration(
+        [{
+            "trade_date": "2024-01-02",
+            "code": "600000.SH",
+            "raw_open": 10,
+            "raw_close": 10.5,
+        }]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": QuotesCollection(cursor),
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    _trading_days, _prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31))
+    )
+
+    assert version == {
+        "status": "unverified",
+        "reason": "missing_updated_at",
+        "source": "tushare",
+        "covered_start": "2024-01-01",
+        "covered_end": "2024-01-31",
+    }
+
+
+def test_load_market_data_uses_object_id_time_for_legacy_rows():
+    cursor = CursorThatRequiresBatchIteration(
+        [{
+            "_id": ObjectId.from_datetime(datetime(2024, 2, 1, tzinfo=timezone.utc)),
+            "trade_date": "2024-01-02",
+            "code": "600000.SH",
+            "raw_open": 10,
+            "raw_close": 10.5,
+        }]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": QuotesCollection(cursor),
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    _trading_days, _prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31))
+    )
+
+    assert version["status"] == "verified"
+    assert version["maximum_updated_at"] == "2024-02-01 00:00:00+00:00"
+
+
+def test_load_market_data_reports_no_market_data_reason():
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": QuotesCollection(CursorThatRequiresBatchIteration([])),
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    _trading_days, _prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31))
+    )
+
+    assert version == {
+        "status": "unverified",
+        "reason": "no_market_data",
+        "source": "tushare",
+        "covered_start": "2024-01-01",
+        "covered_end": "2024-01-31",
     }
 
 
