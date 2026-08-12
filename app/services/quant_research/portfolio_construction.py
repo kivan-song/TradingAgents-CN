@@ -42,20 +42,37 @@ def build_target_weights(
     securities = _valid_securities(ranked)
     current = {str(code).strip() for code in current_codes if str(code).strip()}
 
-    retained = [
-        security
-        for code, security in securities.items()
-        if code in current and security["rank"] <= rules.hold_rank
+    current_securities = [
+        security for code, security in securities.items() if code in current
     ]
-    retained = _ordered(retained)[: rules.max_positions]
-    retained_codes = {security["code"] for security in retained}
-
-    forced_exits = current - set(securities)
-    normal_dropped = current - retained_codes - forced_exits
-    vacant_slots = max(0, rules.max_positions - len(current))
-    permitted_entries = vacant_slots + len(forced_exits) + min(
-        len(normal_dropped), rules.max_replacements
+    retained_candidates = [
+        security
+        for security in current_securities
+        if security["rank"] <= rules.hold_rank
+    ]
+    over_position_limit = max(0, len(current_securities) - rules.max_positions)
+    ordinary_exit_candidates = {
+        security["code"]
+        for security in current_securities
+        if security["rank"] > rules.hold_rank
+    }
+    ordinary_exit_candidates.update(
+        security["code"]
+        for security in list(reversed(_ordered(current_securities)))[:over_position_limit]
     )
+    normal_drop_pool = [
+        security
+        for security in reversed(_ordered(current_securities))
+        if security["code"] in ordinary_exit_candidates
+    ]
+    normal_dropped = {
+        security["code"] for security in normal_drop_pool[: rules.max_replacements]
+    }
+    retained = [
+        security for security in retained_candidates if security["code"] not in normal_dropped
+    ]
+    retained = _ordered(retained)
+    permitted_entries = max(0, rules.max_positions - len(retained))
 
     candidates = [
         security
@@ -63,7 +80,7 @@ def build_target_weights(
         if code not in current and security["rank"] <= rules.entry_rank
     ]
     selected = retained + _ordered(candidates)[: max(0, permitted_entries)]
-    selected = _ordered(selected)[: rules.max_positions]
+    selected = _ordered(selected)[: max(rules.max_positions, len(retained))]
     return _constrained_inverse_volatility_weights(selected, rules)
 
 

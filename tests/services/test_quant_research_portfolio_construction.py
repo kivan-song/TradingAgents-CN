@@ -67,6 +67,24 @@ def test_builder_replaces_disqualified_holdings_without_using_replacement_limit(
     assert set(weights) == {"A", "B", "N1", "N2", "N3", "N4"}
 
 
+def test_builder_gradually_reduces_qualified_holdings_that_exceed_position_limit():
+    current_codes = {f"S{index:02d}" for index in range(1, 15)}
+    ranked = [security(code, index) for index, code in enumerate(sorted(current_codes), 1)]
+
+    weights = build_target_weights(
+        ranked,
+        current_codes=current_codes,
+        constraints=PortfolioConstraints(max_positions=10, max_replacements=3),
+    )
+
+    normal_exits = current_codes - set(weights)
+    new_entries = set(weights) - current_codes
+    assert normal_exits == {"S12", "S13", "S14"}
+    assert not new_entries
+    assert len(normal_exits) + len(new_entries) <= 3
+    assert len(weights) == 11
+
+
 def test_builder_builds_empty_portfolio_and_does_not_pad_when_candidates_are_few():
     weights = build_target_weights(
         [security("A", 1), security("B", 2)],
