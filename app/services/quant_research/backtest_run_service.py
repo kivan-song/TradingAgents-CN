@@ -254,8 +254,14 @@ class BacktestRunService:
         rebalance_targets = await self._load_targets(
             experiment["experiment_id"], plans, definition["top_n"]
         )
+        execution_rules_version = definition.get(
+            "execution_rules_version", "raw_open_close_v1"
+        )
+        corporate_action_mode = definition["corporate_action_mode"]
         trading_days, prices_by_date, data_version = await self._load_market_data(
-            definition["start_date"], self._as_date(definition["end_date"]) + timedelta(days=31)
+            definition["start_date"],
+            self._as_date(definition["end_date"]) + timedelta(days=31),
+            require_qfq_close=(corporate_action_mode == "qfq_total_return_chain_v1"),
         )
         if data_version["status"] != "verified":
             reason = data_version.get("reason", "unknown")
@@ -267,10 +273,11 @@ class BacktestRunService:
             prices_by_date,
             definition["initial_cash"],
             self.cost_rules,
+            corporate_action_mode,
         )
         result = self._serialize_dates(result)
         document = {
-            "backtest_id": f"{experiment['experiment_id']}:raw_open_close_v1",
+            "backtest_id": f"{experiment['experiment_id']}:{execution_rules_version}",
             "experiment_id": experiment["experiment_id"],
             "definition_hash": experiment["definition_hash"],
             "definition": experiment["definition"],
@@ -278,9 +285,13 @@ class BacktestRunService:
             "strategy_version": definition["strategy_id"],
             "data_version": definition["data_version"],
             "market_data_version": data_version,
-            "corporate_action_mode": "unadjusted_raw_price",
-            "warning": "不含公司行动调整",
-            "execution_rules_version": "raw_open_close_v1",
+            "corporate_action_mode": corporate_action_mode,
+            "warning": (
+                "采用前复权总收益链路"
+                if corporate_action_mode == "qfq_total_return_chain_v1"
+                else "不含公司行动调整"
+            ),
+            "execution_rules_version": execution_rules_version,
             **result,
         }
         return document
@@ -317,15 +328,18 @@ class BacktestRunService:
             targets[signal_date] = [str(row["symbol"]).split(".")[0].zfill(6) for row in rows]
         return targets
 
-    async def _load_market_data(self, start_date: Any, end_date: Any) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
+    async def _load_market_data(
+        self, start_date: Any, end_date: Any, require_qfq_close: bool = False
+    ) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
         cursor = self.quotes.find(
             {"period": "daily", "data_source": "tushare", "trade_date": {"$gte": str(start_date), "$lte": str(end_date)}},
-            {"_id": 1, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "updated_at": 1},
+            {"_id": 1, "trade_date": 1, "code": 1, "symbol": 1, "raw_open": 1, "raw_close": 1, "qfq_close": 1, "updated_at": 1},
         ).batch_size(self.market_data_batch_size)
         prices: dict[date, dict[str, dict]] = {}
         latest_updated = ""
         has_rows = False
         has_missing_updated_at = False
+        has_missing_qfq_close = False
         async for row in cursor:
             has_rows = True
             updated_at = row.get("updated_at")
@@ -337,6 +351,11 @@ class BacktestRunService:
             trade_date = self._as_date(row["trade_date"])
             code = str(row.get("code") or row.get("symbol")).split(".")[0].zfill(6)
             prices.setdefault(trade_date, {})[code] = row
+            if require_qfq_close:
+                try:
+                    has_missing_qfq_close |= float(row.get("qfq_close")) <= 0
+                except (TypeError, ValueError):
+                    has_missing_qfq_close = True
             if updated_at:
                 latest_updated = max(latest_updated, str(updated_at))
         version = {
@@ -349,6 +368,8 @@ class BacktestRunService:
             return [], {}, {**version, "reason": "no_market_data"}
         if has_missing_updated_at:
             return [], {}, {**version, "reason": "missing_updated_at"}
+        if has_missing_qfq_close:
+            return [], {}, {**version, "reason": "missing_qfq_close"}
         return sorted(prices), prices, {
             **version,
             "status": "verified",
@@ -361,21 +382,20 @@ class BacktestRunService:
 
     @staticmethod
     def _validate_supported_definition(definition: dict) -> None:
-        unsupported_fields = []
-        if (
-            "execution_rules_version" in definition
-            and definition["execution_rules_version"] != "raw_open_close_v1"
-        ):
-            unsupported_fields.append(
-                ("unsupported_execution_rules_version", definition["execution_rules_version"])
-            )
-        if (
-            "corporate_action_mode" in definition
-            and definition["corporate_action_mode"] != "unadjusted_raw_price"
-        ):
-            unsupported_fields.append(
-                ("unsupported_corporate_action_mode", definition["corporate_action_mode"])
-            )
+        execution_rules_version = definition.get(
+            "execution_rules_version", "raw_open_close_v1"
+        )
+        corporate_action_mode = definition.get("corporate_action_mode")
+        supported_pairs = {
+            ("raw_open_close_v1", "unadjusted_raw_price"),
+            ("total_return_v2", "qfq_total_return_chain_v1"),
+        }
+        if (execution_rules_version, corporate_action_mode) in supported_pairs:
+            return
+        unsupported_fields = [
+            ("unsupported_execution_rules_version", execution_rules_version),
+            ("unsupported_corporate_action_mode", corporate_action_mode),
+        ]
         if unsupported_fields:
             raise UnsupportedResearchRunDefinitionError(unsupported_fields)
 

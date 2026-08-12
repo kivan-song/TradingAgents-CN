@@ -35,8 +35,10 @@ class CursorThatRequiresBatchIteration:
 class QuotesCollection:
     def __init__(self, cursor):
         self.cursor = cursor
+        self.find_args = None
 
-    def find(self, _query, _projection):
+    def find(self, query, projection):
+        self.find_args = (query, projection)
         return self.cursor
 
 
@@ -235,8 +237,8 @@ def test_create_task_rejects_legacy_run_without_definition():
     assert backtests.inserted == []
 
 
-def test_create_task_rejects_legacy_total_return_definition_until_rebuilt():
-    """任务一只允许原始价格口径，总收益定义必须等任务二实现后重建。"""
+def test_create_task_allows_total_return_definition_after_qfq_ledger_is_available():
+    """总收益定义应在前复权账本可用后正常创建回测任务。"""
     backtests = BacktestsCollection()
     service = BacktestRunService(
         {
@@ -260,17 +262,11 @@ def test_create_task_rejects_legacy_total_return_definition_until_rebuilt():
         }
     )
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            "^research_run_rebuild_required:unsupported_execution_rules_version="
-            "total_return_v2:unsupported_corporate_action_mode="
-            "qfq_total_return_chain_v1:"
-        ),
-    ):
-        asyncio.run(service.create_task("legacy-total-return-run"))
+    task = asyncio.run(service.create_task("legacy-total-return-run"))
 
-    assert backtests.inserted == []
+    assert task["definition"]["execution_rules_version"] == "total_return_v2"
+    assert task["definition"]["corporate_action_mode"] == "qfq_total_return_chain_v1"
+    assert backtests.inserted == [task]
 
 
 def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatch):
@@ -309,12 +305,14 @@ def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatc
         captured["targets"] = (experiment_id, plans, top_n)
         return {date(2024, 1, 31): ["600000"]}
 
-    async def load_market_data(_start_date, _end_date):
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is False
         return [date(2024, 2, 1)], {date(2024, 2, 1): {}}, {"status": "verified"}
 
     class CapturingBacktestService:
         def run(self, *_args):
             captured["initial_cash"] = _args[3]
+            captured["corporate_action_mode"] = _args[5]
             return {"metrics": {}}
 
     monkeypatch.setattr(service, "_load_targets", load_targets)
@@ -325,7 +323,233 @@ def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatc
 
     assert captured["targets"] == ("experiment-1", [{"signal_date": "2024-01-31"}], 10)
     assert captured["initial_cash"] == 100_000
+    assert captured["corporate_action_mode"] == "unadjusted_raw_price"
     assert result["definition"] == definition
+    assert result["corporate_action_mode"] == "unadjusted_raw_price"
+    assert result["execution_rules_version"] == "raw_open_close_v1"
+
+
+def test_total_return_backtest_requires_qfq_close_and_uses_definition_versions(monkeypatch):
+    """总收益口径缺少前复权收盘价必须拒绝，且结果版本须继承定义。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "total_return_v2",
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-total-return",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-31"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+    captured = {}
+
+    async def load_targets(_experiment_id, _plans, _top_n):
+        return {date(2024, 1, 31): ["600000"]}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        captured["require_qfq_close"] = require_qfq_close
+        return [date(2024, 2, 1)], {date(2024, 2, 1): {}}, {
+            "status": "unverified",
+            "reason": "missing_qfq_close",
+        }
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+
+    with pytest.raises(ValueError, match="^data_version_unverified:missing_qfq_close$"):
+        asyncio.run(service._run_unlocked("run-total-return"))
+
+    assert captured["require_qfq_close"] is True
+
+
+def test_total_return_backtest_persists_definition_versions_in_result(monkeypatch):
+    """成功的总收益回测必须把定义中的口径原样写入结果。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "total_return_v2",
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-total-return-success",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-31"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+    captured = {}
+
+    async def load_targets(_experiment_id, _plans, _top_n):
+        return {date(2024, 1, 31): ["600000"]}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        captured["require_qfq_close"] = require_qfq_close
+        return [date(2024, 2, 1)], {date(2024, 2, 1): {}}, {"status": "verified"}
+
+    class CapturingBacktestService:
+        def run(self, *_args):
+            captured["corporate_action_mode"] = _args[5]
+            return {"metrics": {}}
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BacktestService", CapturingBacktestService)
+
+    result = asyncio.run(service._run_unlocked("run-total-return-success"))
+
+    assert captured == {
+        "require_qfq_close": True,
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+    }
+    assert result["backtest_id"] == "experiment-1:total_return_v2"
+    assert result["corporate_action_mode"] == "qfq_total_return_chain_v1"
+    assert result["execution_rules_version"] == "total_return_v2"
+
+
+def test_legacy_raw_backtest_runs_without_qfq_close(monkeypatch):
+    """存量原始价格定义不得被默认前复权账本阻断。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 2,
+        "initial_cash": 20_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "legacy-raw-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-31"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def load_targets(_experiment_id, _plans, _top_n):
+        return {date(2024, 1, 31): ["000001", "600000"]}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is False
+        return [date(2024, 2, 1)], {
+            date(2024, 2, 1): {
+                "000001": {"raw_open": 10, "raw_close": 10},
+                "600000": {"raw_open": 10, "raw_close": 10},
+            }
+        }, {"status": "verified"}
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+
+    result = asyncio.run(service._run_unlocked("legacy-raw-run"))
+
+    assert result["fills"]
+    assert result["equity_curve"]
+    assert result["corporate_action_mode"] == "unadjusted_raw_price"
+
+
+def test_load_market_data_projects_qfq_close_for_total_return_definitions():
+    """总收益账本读取行情时必须投影并保留前复权收盘价。"""
+    cursor = CursorThatRequiresBatchIteration(
+        [{
+            "trade_date": "2024-01-02",
+            "code": "600000.SH",
+            "raw_open": 10,
+            "raw_close": 10.5,
+            "qfq_close": 11.5,
+            "updated_at": "2024-02-01T00:00:00+00:00",
+        }]
+    )
+    quotes = QuotesCollection(cursor)
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": quotes,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    _days, prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31), True)
+    )
+
+    assert prices[date(2024, 1, 2)]["600000"]["qfq_close"] == 11.5
+    assert version["status"] == "verified"
+    assert quotes.find_args[1]["qfq_close"] == 1
+
+
+def test_load_market_data_rejects_missing_qfq_close_when_total_return_is_required():
+    """总收益定义不能用缺失前复权收盘价的行情启动。"""
+    cursor = CursorThatRequiresBatchIteration(
+        [{
+            "trade_date": "2024-01-02",
+            "code": "600000.SH",
+            "raw_open": 10,
+            "raw_close": 10.5,
+            "updated_at": "2024-02-01T00:00:00+00:00",
+        }]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": QuotesCollection(cursor),
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    days, prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31), True)
+    )
+
+    assert days == []
+    assert prices == {}
+    assert version["reason"] == "missing_qfq_close"
 
 
 @pytest.mark.parametrize(

@@ -295,10 +295,10 @@ def test_submit_persists_portfolio_parameters_in_experiment_definition():
 
         assert inserted_run["definition"]["top_n"] == 10
         assert inserted_run["definition"]["initial_cash"] == 100_000
-        assert inserted_run["definition"]["execution_rules_version"] == "raw_open_close_v1"
+        assert inserted_run["definition"]["execution_rules_version"] == "total_return_v2"
         assert (
             inserted_run["definition"]["corporate_action_mode"]
-            == "unadjusted_raw_price"
+            == "qfq_total_return_chain_v1"
         )
 
     asyncio.run(scenario())

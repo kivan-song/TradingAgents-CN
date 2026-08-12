@@ -13,8 +13,19 @@ class BacktestService:
         prices_by_date: dict[date, dict[str, dict]],
         initial_cash: float,
         cost_rules: dict[str, float],
+        corporate_action_mode: str = "qfq_total_return_chain_v1",
     ) -> dict:
         """以原始开盘价成交、原始收盘价估值的确定性回测闭环。"""
+        if corporate_action_mode == "unadjusted_raw_price":
+            return self._run_raw(
+                trading_days,
+                rebalance_targets,
+                prices_by_date,
+                initial_cash,
+                cost_rules,
+            )
+        if corporate_action_mode != "qfq_total_return_chain_v1":
+            raise ValueError(f"unsupported_corporate_action_mode:{corporate_action_mode}")
         sessions = sorted(set(trading_days))
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
@@ -163,6 +174,115 @@ class BacktestService:
             "metrics": self._build_metrics(initial_cash, equity_curve, fills),
         }
 
+    def _run_raw(
+        self,
+        trading_days: Iterable[date],
+        rebalance_targets: dict[date, list[str]],
+        prices_by_date: dict[date, dict[str, dict]],
+        initial_cash: float,
+        cost_rules: dict[str, float],
+    ) -> dict:
+        """兼容存量原始价格定义，绝不依赖前复权账本。"""
+        sessions = sorted(set(trading_days))
+        if initial_cash <= 0:
+            raise ValueError("initial_cash must be positive")
+
+        pending_signals = sorted(rebalance_targets.items())
+        pending_targets: list[str] | None = None
+        next_signal_index = 0
+        cash = float(initial_cash)
+        positions: dict[str, int] = {}
+        fills: list[dict] = []
+        rejections: list[dict] = []
+        equity_curve: list[dict] = []
+        last_raw_closes: dict[str, float] = {}
+
+        for session in sessions:
+            daily_prices = prices_by_date.get(session, {})
+            for code, daily_price in daily_prices.items():
+                try:
+                    raw_close = float(daily_price.get("raw_close"))
+                except (TypeError, ValueError):
+                    continue
+                if raw_close > 0:
+                    last_raw_closes[code] = raw_close
+            while (
+                next_signal_index < len(pending_signals)
+                and pending_signals[next_signal_index][0] < session
+            ):
+                pending_targets = list(pending_signals[next_signal_index][1])
+                next_signal_index += 1
+
+            targets = pending_targets
+            required_codes = set(positions) | set(targets or [])
+            if targets is not None and not all(
+                self._has_valid_raw_price(daily_prices, code, "raw_open")
+                for code in required_codes
+            ):
+                targets = None
+            if targets is not None:
+                execution_codes = sorted(set(positions) | set(targets))
+                execution_prices = {
+                    code: self._required_raw_price(daily_prices, code, "raw_open")
+                    for code in execution_codes
+                }
+                portfolio_value = cash + sum(
+                    quantity * execution_prices[code]
+                    for code, quantity in positions.items()
+                )
+                orders = self.build_rebalance_orders(
+                    positions, targets, execution_prices, portfolio_value
+                )
+                execution_result = self.execute_orders(
+                    cash, positions, orders, cost_rules
+                )
+                cash = execution_result["cash"]
+                positions = execution_result["positions"]
+                fills.extend(
+                    [{**fill, "execution_date": session} for fill in execution_result["fills"]]
+                )
+                rejections.extend(
+                    [
+                        {**rejection, "execution_date": session}
+                        for rejection in execution_result["rejections"]
+                    ]
+                )
+                pending_targets = None
+
+            if positions:
+                close_value = sum(
+                    quantity * self._close_price_with_carry_forward(
+                        daily_prices, code, last_raw_closes
+                    )
+                    for code, quantity in positions.items()
+                )
+                equity_curve.append(
+                    {"trade_date": session, "equity": round(cash + close_value, 2)}
+                )
+
+        if pending_targets is not None:
+            final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
+            required_codes = set(positions) | set(pending_targets)
+            missing_code = next(
+                (
+                    code
+                    for code in sorted(required_codes)
+                    if not self._has_valid_raw_price(final_prices, code, "raw_open")
+                ),
+                None,
+            )
+            if missing_code is not None:
+                raise ValueError(f"missing_or_invalid_raw_open:{missing_code}")
+
+        return {
+            "cash": round(cash, 2),
+            "positions": positions,
+            "fills": fills,
+            "rejections": rejections,
+            "equity_curve": equity_curve,
+            "metrics": self._build_metrics(initial_cash, equity_curve, fills),
+        }
+
     @staticmethod
     def _build_metrics(
         initial_cash: float, equity_curve: list[dict], fills: list[dict]
@@ -252,6 +372,24 @@ class BacktestService:
         if qfq_close <= 0:
             raise ValueError(f"missing_or_invalid_qfq_close:{code}")
         return qfq_close
+
+    @classmethod
+    def _close_price_with_carry_forward(
+        cls,
+        daily_prices: dict[str, dict],
+        code: str,
+        last_raw_closes: dict[str, float],
+    ) -> float:
+        try:
+            raw_close = float(daily_prices.get(code, {}).get("raw_close"))
+        except (TypeError, ValueError):
+            raw_close = 0.0
+        if raw_close > 0:
+            return raw_close
+        carried_close = last_raw_closes.get(code)
+        if carried_close is not None and carried_close > 0:
+            return carried_close
+        raise ValueError(f"missing_or_invalid_raw_close:{code}")
 
     @staticmethod
     def next_execution_date(signal_date: date, trading_days: Iterable[date]) -> date | None:
