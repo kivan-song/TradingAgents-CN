@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite, sqrt
-from statistics import pstdev
+from numbers import Real
 
 
 TRADING_DAYS_PER_YEAR = 252
@@ -49,6 +49,8 @@ def market_exposure(index_closes: list[float]) -> RiskDecision:
 def _validated_closes(index_closes: list[float]) -> list[float]:
     closes: list[float] = []
     for value in index_closes:
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError("index_closes_invalid")
         try:
             close = float(value)
         except (TypeError, ValueError, OverflowError) as exc:
@@ -60,7 +62,43 @@ def _validated_closes(index_closes: list[float]) -> list[float]:
 
 
 def _annualized_volatility(closes: list[float]) -> float:
-    returns = [current / previous - 1 for previous, current in zip(closes, closes[1:])]
+    returns: list[float] = []
+    for previous, current in zip(closes, closes[1:]):
+        try:
+            daily_return = current / previous - 1
+        except OverflowError as exc:
+            raise ValueError("index_closes_invalid") from exc
+        if not isfinite(daily_return):
+            raise ValueError("index_closes_invalid")
+        returns.append(daily_return)
+
     if len(returns) < 2:
         return 0.0
-    return pstdev(returns) * sqrt(TRADING_DAYS_PER_YEAR)
+
+    scale = max(abs(daily_return) for daily_return in returns)
+    if not isfinite(scale):
+        raise ValueError("index_closes_invalid")
+    if scale == 0:
+        return 0.0
+
+    scaled_returns = [daily_return / scale for daily_return in returns]
+    if not all(isfinite(daily_return) for daily_return in scaled_returns):
+        raise ValueError("index_closes_invalid")
+
+    mean = sum(scaled_returns) / len(scaled_returns)
+    if not isfinite(mean):
+        raise ValueError("index_closes_invalid")
+
+    squared_deviation_sum = 0.0
+    for daily_return in scaled_returns:
+        squared_deviation = (daily_return - mean) ** 2
+        squared_deviation_sum += squared_deviation
+        if not isfinite(squared_deviation) or not isfinite(squared_deviation_sum):
+            raise ValueError("index_closes_invalid")
+
+    scaled_volatility = sqrt(squared_deviation_sum / len(scaled_returns))
+    volatility = scaled_volatility * scale
+    annualized_volatility = volatility * sqrt(TRADING_DAYS_PER_YEAR)
+    if not all(isfinite(value) for value in (scaled_volatility, volatility, annualized_volatility)):
+        raise ValueError("index_closes_invalid")
+    return annualized_volatility

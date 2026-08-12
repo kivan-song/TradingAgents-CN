@@ -70,3 +70,14 @@ def test_market_exposure_gives_risk_off_priority_to_bearish_trend_over_defensive
 def test_market_exposure_rejects_non_positive_or_non_finite_closes(closes):
     with pytest.raises(ValueError, match="index_closes_invalid"):
         market_exposure(closes)
+
+
+@pytest.mark.parametrize("closes", [[True] * 120, [False] * 120])
+def test_market_exposure_rejects_boolean_closes(closes):
+    with pytest.raises(ValueError, match="index_closes_invalid"):
+        market_exposure(closes)
+
+
+def test_market_exposure_rejects_extreme_finite_closes_that_overflow_returns():
+    with pytest.raises(ValueError, match="index_closes_invalid"):
+        market_exposure([1e-320, 1e308] * 60)
