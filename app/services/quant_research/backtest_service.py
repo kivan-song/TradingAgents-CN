@@ -28,17 +28,11 @@ class BacktestService:
         fills: list[dict] = []
         rejections: list[dict] = []
         equity_curve: list[dict] = []
-        last_raw_closes: dict[str, float] = {}
+        position_measurement_values: dict[str, float] = {}
+        last_qfq_closes: dict[str, float] = {}
 
         for session in sessions:
             daily_prices = prices_by_date.get(session, {})
-            for code, daily_price in daily_prices.items():
-                try:
-                    raw_close = float(daily_price.get("raw_close"))
-                except (TypeError, ValueError):
-                    continue
-                if raw_close > 0:
-                    last_raw_closes[code] = raw_close
             while (
                 next_signal_index < len(pending_signals)
                 and pending_signals[next_signal_index][0] < session
@@ -47,6 +41,8 @@ class BacktestService:
                 next_signal_index += 1
 
             targets = pending_targets
+            execution_prices: dict[str, float] = {}
+            rebalanced_codes: set[str] = set()
             required_codes = set(positions) | set(targets or [])
             if targets is not None and not all(
                 self._has_valid_raw_price(daily_prices, code, "raw_open")
@@ -74,6 +70,7 @@ class BacktestService:
                 fills.extend(
                     [{**fill, "execution_date": session} for fill in execution_result["fills"]]
                 )
+                rebalanced_codes = {fill["code"] for fill in execution_result["fills"]}
                 rejections.extend(
                     [
                         {**rejection, "execution_date": session}
@@ -83,12 +80,18 @@ class BacktestService:
                 pending_targets = None
 
             if positions:
-                close_value = sum(
-                    quantity * self._close_price_with_carry_forward(
-                        daily_prices, code, last_raw_closes
-                    )
-                    for code, quantity in positions.items()
-                )
+                close_value = 0.0
+                for code, quantity in positions.items():
+                    qfq_close = self._required_qfq_close(daily_prices, code)
+                    if code in rebalanced_codes:
+                        position_measurement_values[code] = quantity * execution_prices[code]
+                    else:
+                        previous_qfq_close = last_qfq_closes.get(code)
+                        if previous_qfq_close is None:
+                            raise ValueError(f"missing_or_invalid_qfq_close:{code}")
+                        position_measurement_values[code] *= qfq_close / previous_qfq_close
+                    last_qfq_closes[code] = qfq_close
+                    close_value += position_measurement_values[code]
                 equity_curve.append(
                     {"trade_date": session, "equity": round(cash + close_value, 2)}
                 )
@@ -196,23 +199,15 @@ class BacktestService:
         except (TypeError, ValueError):
             return False
 
-    @classmethod
-    def _close_price_with_carry_forward(
-        cls,
-        daily_prices: dict[str, dict],
-        code: str,
-        last_raw_closes: dict[str, float],
-    ) -> float:
+    @staticmethod
+    def _required_qfq_close(daily_prices: dict[str, dict], code: str) -> float:
         try:
-            raw_close = float(daily_prices.get(code, {}).get("raw_close"))
+            qfq_close = float(daily_prices.get(code, {}).get("qfq_close"))
         except (TypeError, ValueError):
-            raw_close = 0.0
-        if raw_close > 0:
-            return raw_close
-        carried_close = last_raw_closes.get(code)
-        if carried_close is not None and carried_close > 0:
-            return carried_close
-        raise ValueError(f"missing_or_invalid_raw_close:{code}")
+            qfq_close = 0.0
+        if qfq_close <= 0:
+            raise ValueError(f"missing_or_invalid_qfq_close:{code}")
+        return qfq_close
 
     @staticmethod
     def next_execution_date(signal_date: date, trading_days: Iterable[date]) -> date | None:

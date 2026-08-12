@@ -68,7 +68,7 @@ def test_order_execution_sells_first_and_rejects_buy_without_cash_after_costs():
     assert result["rejections"] == [{"code": "000001", "reason": "insufficient_cash"}]
 
 
-def test_backtest_executes_at_raw_open_and_values_at_raw_close_without_using_qfq_prices():
+def test_backtest_values_cross_day_holdings_by_qfq_close_ratio_after_ex_rights():
     result = BacktestService().run(
         trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
         rebalance_targets={date(2024, 1, 2): ["000001"]},
@@ -76,17 +76,15 @@ def test_backtest_executes_at_raw_open_and_values_at_raw_close_without_using_qfq
             date(2024, 1, 3): {
                 "000001": {
                     "raw_open": 10.0,
-                    "raw_close": 11.0,
-                    "qfq_open": 100.0,
-                    "qfq_close": 110.0,
+                    "raw_close": 10.0,
+                    "qfq_close": 5.0,
                 }
             },
             date(2024, 1, 4): {
                 "000001": {
-                    "raw_open": 11.0,
-                    "raw_close": 12.0,
-                    "qfq_open": 1.1,
-                    "qfq_close": 1.2,
+                    "raw_open": 9.0,
+                    "raw_close": 9.0,
+                    "qfq_close": 5.0,
                 }
             },
         },
@@ -105,12 +103,49 @@ def test_backtest_executes_at_raw_open_and_values_at_raw_close_without_using_qfq
         }
     ]
     assert result["equity_curve"] == [
-        {"trade_date": date(2024, 1, 3), "equity": 11_000.0},
-        {"trade_date": date(2024, 1, 4), "equity": 12_000.0},
+        {"trade_date": date(2024, 1, 3), "equity": 10_000.0},
+        {"trade_date": date(2024, 1, 4), "equity": 10_000.0},
     ]
-    assert result["metrics"]["cumulative_return"] == 0.2
+    assert result["metrics"]["cumulative_return"] == 0.0
     assert result["metrics"]["turnover"] == 1.0
     assert result["metrics"]["transaction_cost"] == 0.0
+
+
+def test_backtest_rejects_held_stock_without_valid_qfq_close():
+    with pytest.raises(ValueError, match="missing_or_invalid_qfq_close:000001"):
+        BacktestService().run(
+            trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+            rebalance_targets={date(2024, 1, 2): ["000001"]},
+            prices_by_date={
+                date(2024, 1, 3): {
+                    "000001": {"raw_open": 10.0, "raw_close": 10.0}
+                }
+            },
+            initial_cash=10_000.0,
+            cost_rules={},
+        )
+
+
+def test_backtest_keeps_transaction_cost_based_on_raw_open_notional():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+        rebalance_targets={date(2024, 1, 2): ["000001"]},
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {
+                    "raw_open": 10.0,
+                    "raw_close": 1.0,
+                    "qfq_close": 5.0,
+                }
+            }
+        },
+        initial_cash=10_005.0,
+        cost_rules={"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005},
+    )
+
+    assert result["fills"][0]["price"] == 10.0
+    assert result["fills"][0]["cost"] == 5.0
+    assert result["metrics"]["transaction_cost"] == 5.0
 
 
 def test_backtest_rejects_missing_raw_execution_or_valuation_price():
@@ -129,9 +164,13 @@ def test_backtest_carries_forward_last_close_for_held_stock_without_daily_quote(
         trading_days=[date(2022, 4, 11), date(2022, 4, 15), date(2022, 4, 18)],
         rebalance_targets={date(2022, 4, 8): ["600403"]},
         prices_by_date={
-            date(2022, 4, 11): {"600403": {"raw_open": 6.07, "raw_close": 6.16}},
-            date(2022, 4, 15): {},
-            date(2022, 4, 18): {"600403": {"raw_open": 6.2, "raw_close": 6.3}},
+            date(2022, 4, 11): {
+                "600403": {"raw_open": 6.07, "raw_close": 6.16, "qfq_close": 6.16}
+            },
+            date(2022, 4, 15): {"600403": {"qfq_close": 6.16}},
+            date(2022, 4, 18): {
+                "600403": {"raw_open": 6.2, "raw_close": 6.3, "qfq_close": 6.3}
+            },
         },
         initial_cash=100_000.0,
         cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
@@ -147,7 +186,9 @@ def test_backtest_defers_rebalance_until_all_target_stocks_have_open_prices():
         prices_by_date={
             date(2022, 4, 18): {},
             date(2022, 4, 25): {},
-            date(2022, 4, 29): {"600449": {"raw_open": 14.96, "raw_close": 13.04}},
+            date(2022, 4, 29): {
+                "600449": {"raw_open": 14.96, "raw_close": 13.04, "qfq_close": 13.04}
+            },
         },
         initial_cash=100_000.0,
         cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
