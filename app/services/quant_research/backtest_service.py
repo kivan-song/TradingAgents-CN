@@ -1,9 +1,9 @@
 from datetime import date
-from math import isfinite, sqrt
-from statistics import pstdev
+from math import isfinite
 from typing import Iterable
 
 from app.models.quant_research import RebalanceFrequency
+from app.services.quant_research.backtest_metrics import build_backtest_metrics
 
 class BacktestService:
     def run(
@@ -171,7 +171,7 @@ class BacktestService:
             "rejections": rejections,
             "equity_curve": equity_curve,
             "corporate_action_adjustments": corporate_action_adjustments,
-            "metrics": self._build_metrics(initial_cash, equity_curve, fills),
+            "metrics": build_backtest_metrics(initial_cash, equity_curve, fills),
         }
 
     def _run_raw(
@@ -280,67 +280,7 @@ class BacktestService:
             "fills": fills,
             "rejections": rejections,
             "equity_curve": equity_curve,
-            "metrics": self._build_metrics(initial_cash, equity_curve, fills),
-        }
-
-    @staticmethod
-    def _build_metrics(
-        initial_cash: float, equity_curve: list[dict], fills: list[dict]
-    ) -> dict:
-        final_equity = equity_curve[-1]["equity"] if equity_curve else initial_cash
-        cumulative_return = final_equity / initial_cash - 1
-        equities = [initial_cash, *[item["equity"] for item in equity_curve]]
-        daily_returns = [
-            equities[index] / equities[index - 1] - 1
-            for index in range(1, len(equities))
-            if equities[index - 1] > 0
-        ]
-        peak = initial_cash
-        max_drawdown = 0.0
-        for equity in equities:
-            peak = max(peak, equity)
-            max_drawdown = min(max_drawdown, equity / peak - 1)
-        annualized_volatility = (
-            pstdev(daily_returns) * sqrt(252) if len(daily_returns) > 1 else 0.0
-        )
-        mean_daily_return = (
-            sum(daily_returns) / len(daily_returns) if daily_returns else 0.0
-        )
-        sharpe = (
-            mean_daily_return / pstdev(daily_returns) * sqrt(252)
-            if len(daily_returns) > 1 and pstdev(daily_returns) > 0
-            else 0.0
-        )
-        monthly_last_equity: dict[str, float] = {}
-        for point in equity_curve:
-            monthly_last_equity[point["trade_date"].strftime("%Y-%m")] = point["equity"]
-        monthly_returns = []
-        previous_equity = initial_cash
-        for month, equity in sorted(monthly_last_equity.items()):
-            monthly_returns.append({"month": month, "return": equity / previous_equity - 1})
-            previous_equity = equity
-        annualized_return = (
-            (1 + cumulative_return) ** (252 / len(daily_returns)) - 1
-            if daily_returns and cumulative_return > -1
-            else 0.0
-        )
-        total_notional = sum(fill["quantity"] * fill["price"] for fill in fills)
-        return {
-            "cumulative_return": round(cumulative_return, 8),
-            "annualized_return": round(annualized_return, 8),
-            "max_drawdown": round(max_drawdown, 8),
-            "annualized_volatility": round(annualized_volatility, 8),
-            "sharpe_ratio": round(sharpe, 8),
-            "monthly_returns": monthly_returns,
-            "monthly_win_rate": round(
-                sum(item["return"] > 0 for item in monthly_returns)
-                / len(monthly_returns),
-                8,
-            ) if monthly_returns else 0.0,
-            "worst_five_months": sorted(monthly_returns, key=lambda item: item["return"])[:5],
-            "turnover": round(total_notional / initial_cash, 8),
-            "transaction_cost": round(sum(fill["cost"] for fill in fills), 2),
-            "fill_count": len(fills),
+            "metrics": build_backtest_metrics(initial_cash, equity_curve, fills),
         }
 
     @staticmethod
