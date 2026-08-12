@@ -37,7 +37,7 @@
       </el-card>
 
       <el-card class="backtest-card" header="真实价格回测">
-        <el-alert title="成交使用下一交易日原始开盘价，净值使用原始收盘价；结果不含公司行为调整。" type="warning" :closable="false" show-icon />
+        <el-alert title="成交使用下一交易日原始开盘价；持仓期净值按前复权总收益链计量，不提供逐笔分红流水。历史任务以结果中的口径提示和公司行为处理字段为准；回测口径详见结果。" type="warning" :closable="false" show-icon />
         <BacktestTaskList
           class="backtest-task-list"
           :tasks="backtestTasks"

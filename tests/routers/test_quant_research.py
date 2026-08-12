@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
+from app.models.quant_research import BacktestRunListResponse, BacktestRunResponse
 from app.services.quant_research.backtest_run_service import BacktestTaskAlreadyActiveError
 from app.routers.quant_research import (
     BacktestRunRequest,
@@ -133,6 +134,14 @@ def test_create_backtest_returns_queued_task_without_waiting_for_execution(monke
         assert "backtest-1" not in quant_research_router._backtest_jobs
 
     asyncio.run(scenario())
+
+
+def test_backtest_routes_expose_ok_envelopes_with_the_backtest_contract():
+    routes = {route.path: route for route in router.routes}
+
+    assert routes["/quant-research/backtests"].response_model is BacktestRunResponse
+    assert routes["/quant-research/research-runs/{run_id}/backtests"].response_model is BacktestRunListResponse
+    assert routes["/quant-research/backtests/{backtest_id}"].response_model is BacktestRunResponse
 
 
 def test_create_backtest_conflict_returns_active_backtest_id(monkeypatch):

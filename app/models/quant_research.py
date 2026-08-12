@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -105,8 +105,16 @@ class BacktestMetrics(BaseModel):
 
 
 class BacktestDefinition(BaseModel):
+    strategy_id: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    frequency: RebalanceFrequency | None = None
+    data_version: str | None = None
     top_n: int | None = None
     initial_cash: float | None = None
+    universe_mode: str | None = None
+    execution_rules_version: str | None = None
+    corporate_action_mode: str | None = None
 
 
 class BacktestRunDetail(BaseModel):
@@ -117,7 +125,7 @@ class BacktestRunDetail(BaseModel):
     status: BacktestRunStatus = BacktestRunStatus.QUEUED
     stage: str = "queued"
     progress_percent: int = Field(default=0, ge=0, le=100)
-    created_at: datetime
+    created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     error_summary: str | None = None
@@ -125,11 +133,37 @@ class BacktestRunDetail(BaseModel):
     equity_curve: list[dict] | None = None
     fills: list[dict] | None = None
     rejections: list[dict] | None = None
+    cash: float | None = None
+    positions: dict[str, int] | None = None
     corporate_action_adjustments: list[dict] | None = None
     definition: BacktestDefinition | None = None
+    strategy_version: str | None = None
+    data_version: str | None = None
+    research_source: Literal["tushare"] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    frequency: RebalanceFrequency | None = None
+    universe_mode: str | None = None
+    experiment_id: str | None = None
+    definition_hash: str | None = None
+    market_data_version: dict[str, Any] | None = None
     warning: str | None = None
     corporate_action_mode: str | None = None
     execution_rules_version: str | None = None
+
+
+class BacktestRunResponse(BaseModel):
+    success: bool
+    data: BacktestRunDetail
+    message: str
+    timestamp: datetime
+
+
+class BacktestRunListResponse(BaseModel):
+    success: bool
+    data: list[BacktestRunDetail]
+    message: str
+    timestamp: datetime
 
 
 class FactorSnapshotResponse(BaseModel):

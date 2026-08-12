@@ -21,9 +21,7 @@
           <template v-if="strategy">
             <h3>{{ strategy.name }}</h3>
             <p>
-              初始模拟资金：¥{{ Number(strategy.initial_cash).toLocaleString() }}；目标持仓：{{
-                strategy.top_n
-              }} 只等权。
+              因子与调仓规则固定；持仓数以创建回测参数为准（默认 10 只），初始模拟资金也以创建参数为准。
             </p>
             <el-descriptions :column="1" border>
               <el-descriptions-item label="质量">ROE、经营现金流 / 净利润</el-descriptions-item>

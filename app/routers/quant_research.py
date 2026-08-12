@@ -7,7 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.core.response import ok
-from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
+from app.models.quant_research import (
+    BacktestRunListResponse,
+    BacktestRunResponse,
+    ResearchRunRequest,
+    SnapshotPreviewRequest,
+)
 from app.routers.auth_db import get_current_user
 from app.services.quant_research.data_snapshot_service import DataSnapshotService
 from app.services.quant_research.backtest_run_service import (
@@ -277,7 +282,7 @@ async def cancel_research_run(run_id: str, user: dict = Depends(get_current_user
         raise HTTPException(status_code=404, detail="研究运行不存在") from error
 
 
-@router.post("/backtests")
+@router.post("/backtests", response_model=BacktestRunResponse)
 async def create_backtest(
     request: BacktestRunRequest, user: dict = Depends(get_current_user)
 ):
@@ -310,14 +315,16 @@ async def create_backtest(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.get("/research-runs/{run_id}/backtests")
+@router.get(
+    "/research-runs/{run_id}/backtests", response_model=BacktestRunListResponse
+)
 async def list_backtests_for_research_run(
     run_id: str, user: dict = Depends(get_current_user)
 ):
     return ok(await _backtest_service().list_for_research_run(run_id))
 
 
-@router.get("/backtests/{backtest_id}")
+@router.get("/backtests/{backtest_id}", response_model=BacktestRunResponse)
 async def get_backtest(backtest_id: str, user: dict = Depends(get_current_user)):
     result = await _backtest_service().get(backtest_id)
     if result is None:
