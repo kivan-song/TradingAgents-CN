@@ -92,6 +92,44 @@ def test_snapshot_assembly_does_not_use_industry_updated_after_signal_date():
     assert securities[0]["industry"] == "未知"
 
 
+def test_snapshot_assembly_does_not_use_industry_without_verifiable_as_of_date():
+    closes = [
+        {
+            "symbol": "600000",
+            "trade_date": (date(2024, 1, 1) + timedelta(days=index)).isoformat(),
+            "close": float(index + 1),
+            "pe": 10.0,
+            "pb": 1.2,
+        }
+        for index in range(61)
+    ]
+
+    securities, exclusions = DataSnapshotService().assemble_snapshot(
+        basics=[
+            {
+                "code": "600000",
+                "name": "浦发银行",
+                "list_date": "1999-11-10",
+                "industry": "房地产",
+            }
+        ],
+        quote_history=closes,
+        financial_records=[
+            {
+                "symbol": "600000",
+                "ann_date": "2024-02-20",
+                "roe": 8.0,
+                "n_cashflow_act": 200.0,
+                "net_income": 100.0,
+            }
+        ],
+        signal_date=date(2024, 3, 1),
+    )
+
+    assert exclusions == {}
+    assert securities[0]["industry"] == "未知"
+
+
 def test_snapshot_assembly_uses_qfq_close_for_momentum_when_available():
     closes = [
         {

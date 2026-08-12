@@ -353,7 +353,7 @@ class DataSnapshotService:
             None,
         )
         if as_of is None:
-            return industry
+            return "未知"
         try:
             return industry if cls._parse_date(as_of) <= signal_date else "未知"
         except (TypeError, ValueError):
