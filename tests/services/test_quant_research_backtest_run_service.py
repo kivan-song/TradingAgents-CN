@@ -135,6 +135,37 @@ class ComparableBacktestsCollection:
         return BacktestsCursor(self.rows)
 
 
+class SnapshotCursor:
+    def __init__(self, rows):
+        self.rows = rows
+        self.sort_args = None
+
+    def sort(self, field, direction):
+        self.sort_args = (field, direction)
+        return self
+
+    async def to_list(self, limit):
+        rows = sorted(self.rows, key=lambda row: row["rank"])
+        return rows if limit is None else rows[:limit]
+
+
+class SnapshotsCollection:
+    def __init__(self, rows):
+        self.rows = rows
+        self.find_calls = []
+
+    def find(self, query, projection):
+        self.find_calls.append((query, projection))
+        return SnapshotCursor(
+            [
+                row
+                for row in self.rows
+                if row["experiment_id"] == query["experiment_id"]
+                and row["signal_trade_date"] == query["signal_trade_date"]
+            ]
+        )
+
+
 def test_create_task_persists_queryable_queued_backtest():
     backtests = BacktestsCollection()
     service = BacktestRunService(
@@ -327,6 +358,152 @@ def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatc
     assert result["definition"] == definition
     assert result["corporate_action_mode"] == "unadjusted_raw_price"
     assert result["execution_rules_version"] == "raw_open_close_v1"
+
+
+def test_v3_backtest_uses_persisted_snapshots_to_build_auditable_weighted_targets(
+    monkeypatch,
+):
+    definition = {
+        "strategy_id": "a_share_defensive_multifactor_v3",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    snapshots = SnapshotsCollection(
+        [
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-05",
+                "symbol": "000001.SZ",
+                "rank": 1,
+                "industry": "银行",
+                "factor_scores": {"volatility_60d": 0.20},
+            },
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-05",
+                "symbol": "600000.SH",
+                "rank": 2,
+                "industry": "银行",
+                "factor_scores": {"volatility_60d": 0.40},
+            },
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-12",
+                "symbol": "000001.SZ",
+                "rank": 11,
+                "industry": "银行",
+                "factor_scores": {"volatility_60d": 0.20},
+            },
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-12",
+                "symbol": "600000.SH",
+                "rank": 16,
+                "industry": "银行",
+                "factor_scores": {"volatility_60d": 0.40},
+            },
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-12",
+                "symbol": "000002.SZ",
+                "rank": 1,
+                "industry": "银行",
+                "factor_scores": {"volatility_60d": 0.25},
+            },
+        ]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "v3-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [
+                        {"signal_date": "2024-01-05"},
+                        {"signal_date": "2024-01-12"},
+                    ],
+                }
+            ),
+            "quant_research_factor_snapshots": snapshots,
+            "quant_research_backtests": None,
+        }
+    )
+    captured = {}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is False
+        return [date(2024, 1, 8)], {date(2024, 1, 8): {}}, {"status": "verified"}
+
+    class CapturingBacktestService:
+        def run(self, *_args):
+            captured["targets"] = _args[1]
+            return {"metrics": {}}
+
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BacktestService", CapturingBacktestService)
+
+    result = asyncio.run(service._run_unlocked("v3-run"))
+
+    assert captured["targets"] == {
+        date(2024, 1, 5): {"000001": 0.12, "600000": 0.12},
+        date(2024, 1, 12): {"000001": 0.12, "000002": 0.12},
+    }
+    assert result["target_portfolios"] == {
+        "2024-01-05": {"000001": 0.12, "600000": 0.12},
+        "2024-01-12": {"000001": 0.12, "000002": 0.12},
+    }
+    assert result["portfolio_rules"] == {
+        "max_positions": 10,
+        "entry_rank": 10,
+        "hold_rank": 15,
+        "max_replacements": 3,
+        "max_stock_weight": 0.12,
+        "max_industry_weight": 0.30,
+        "weighting": "inverse_volatility_60d",
+    }
+    assert all("factor_scores" in projection for _, projection in snapshots.find_calls)
+
+
+def test_v3_backtest_rejects_invalid_persisted_snapshot():
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": SnapshotsCollection(
+                [
+                    {
+                        "experiment_id": "experiment-1",
+                        "signal_trade_date": "2024-01-05",
+                        "symbol": "000001.SZ",
+                        "rank": 1,
+                        "industry": "银行",
+                        "factor_scores": {"volatility_60d": float("nan")},
+                    }
+                ]
+            ),
+            "quant_research_backtests": None,
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="^invalid_defensive_snapshot:2024-01-05:000001:volatility_60d$",
+    ):
+        asyncio.run(
+            service._load_defensive_targets(
+                "experiment-1", [{"signal_date": "2024-01-05"}]
+            )
+        )
 
 
 def test_total_return_backtest_requires_qfq_close_and_uses_definition_versions(monkeypatch):

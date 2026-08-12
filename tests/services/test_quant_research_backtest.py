@@ -30,6 +30,34 @@ def test_rebalance_sells_removed_positions_before_buying_equal_weight_targets():
     ]
 
 
+def test_weighted_target_keeps_unallocated_weight_as_cash():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+        rebalance_targets={date(2024, 1, 2): {"000001": 0.12}},
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0},
+            }
+        },
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        corporate_action_mode="unadjusted_raw_price",
+    )
+
+    assert result["fills"] == [
+        {
+            "side": "buy",
+            "code": "000001",
+            "quantity": 1_200,
+            "price": 10.0,
+            "cost": 0.0,
+            "execution_date": date(2024, 1, 3),
+        }
+    ]
+    assert result["positions"] == {"000001": 1_200}
+    assert result["cash"] == 88_000.0
+
+
 def test_rebalance_schedule_uses_first_trading_day_of_week_or_month():
     trading_days = [date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 8)]
 

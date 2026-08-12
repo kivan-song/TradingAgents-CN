@@ -15,6 +15,11 @@ from app.core.database import get_redis_client
 from app.core.redis_client import RedisService
 from app.services.quant_research.backtest_service import BacktestService
 from app.services.quant_research.experiment_service import ExperimentService
+from app.services.quant_research.portfolio_construction import (
+    PortfolioConstraints,
+    build_target_weights,
+)
+from app.services.quant_research.strategy_registry import StrategyRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +183,8 @@ class BacktestRunService:
                 "corporate_action_adjustments",
                 "corporate_action_mode",
                 "execution_rules_version",
+                "target_portfolios",
+                "portfolio_rules",
             )
             await self.backtests.update_one(
                 {"backtest_id": backtest_id},
@@ -253,9 +260,15 @@ class BacktestRunService:
         }
         if not experiment["definition_hash"]:
             raise ValueError("experiment_definition_missing")
-        rebalance_targets = await self._load_targets(
-            experiment["experiment_id"], plans, definition["top_n"]
-        )
+        portfolio_rules = None
+        if definition.get("strategy_id") == "a_share_defensive_multifactor_v3":
+            rebalance_targets, portfolio_rules = await self._load_defensive_targets(
+                experiment["experiment_id"], plans
+            )
+        else:
+            rebalance_targets = await self._load_targets(
+                experiment["experiment_id"], plans, definition["top_n"]
+            )
         execution_rules_version = definition.get(
             "execution_rules_version", "raw_open_close_v1"
         )
@@ -296,6 +309,12 @@ class BacktestRunService:
             "execution_rules_version": execution_rules_version,
             **result,
         }
+        if portfolio_rules is not None:
+            document["target_portfolios"] = {
+                signal_date.isoformat(): dict(weights)
+                for signal_date, weights in rebalance_targets.items()
+            }
+            document["portfolio_rules"] = portfolio_rules
         return document
 
     async def get(self, backtest_id: str) -> dict | None:
@@ -329,6 +348,102 @@ class BacktestRunService:
             ).sort("rank", 1).to_list(top_n)
             targets[signal_date] = [str(row["symbol"]).split(".")[0].zfill(6) for row in rows]
         return targets
+
+    async def _load_defensive_targets(
+        self, experiment_id: str, plans: list[dict]
+    ) -> tuple[dict[date, dict[str, float]], dict[str, float | int | str]]:
+        constraints, rule_summary = self._defensive_portfolio_rules()
+        targets: dict[date, dict[str, float]] = {}
+        current_codes: set[str] = set()
+        for plan in plans:
+            signal_date = self._as_date(plan["signal_date"])
+            rows = await self.snapshots.find(
+                {
+                    "experiment_id": experiment_id,
+                    "signal_trade_date": signal_date.isoformat(),
+                },
+                {
+                    "_id": 0,
+                    "symbol": 1,
+                    "code": 1,
+                    "rank": 1,
+                    "industry": 1,
+                    "factor_scores": 1,
+                },
+            ).sort("rank", 1).to_list(None)
+            if not rows:
+                raise ValueError(f"defensive_snapshot_missing:{signal_date.isoformat()}")
+            ranked = [
+                self._defensive_snapshot_security(row, signal_date)
+                for row in rows
+            ]
+            targets[signal_date] = build_target_weights(
+                ranked, current_codes, constraints
+            )
+            current_codes = set(targets[signal_date])
+        return targets, rule_summary
+
+    @staticmethod
+    def _defensive_portfolio_rules() -> tuple[PortfolioConstraints, dict[str, float | int | str]]:
+        strategy = StrategyRegistry().get("a_share_defensive_multifactor_v3")
+        raw_constraints = dict(strategy["portfolio_constraints"])
+        weighting = str(raw_constraints.pop("weighting"))
+        constraints = PortfolioConstraints(
+            max_positions=int(strategy["top_n"]), **raw_constraints
+        )
+        return constraints, {
+            "max_positions": constraints.max_positions,
+            "entry_rank": constraints.entry_rank,
+            "hold_rank": constraints.hold_rank,
+            "max_replacements": constraints.max_replacements,
+            "max_stock_weight": constraints.max_stock_weight,
+            "max_industry_weight": constraints.max_industry_weight,
+            "weighting": weighting,
+        }
+
+    @staticmethod
+    def _defensive_snapshot_security(row: dict, signal_date: date) -> dict:
+        code = str(row.get("symbol") or row.get("code") or "").split(".")[0].zfill(6)
+        if not code or code == "000000":
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:unknown:code"
+            )
+        try:
+            rank = float(row.get("rank"))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:rank"
+            ) from error
+        if not math.isfinite(rank) or rank <= 0:
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:rank"
+            )
+        industry = str(row.get("industry") or "").strip()
+        if not industry:
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:industry"
+            )
+        factor_scores = row.get("factor_scores")
+        if not isinstance(factor_scores, dict):
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:factor_scores"
+            )
+        try:
+            volatility = float(factor_scores.get("volatility_60d"))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:volatility_60d"
+            ) from error
+        if not math.isfinite(volatility) or volatility <= 0:
+            raise ValueError(
+                f"invalid_defensive_snapshot:{signal_date.isoformat()}:{code}:volatility_60d"
+            )
+        return {
+            "code": code,
+            "rank": rank,
+            "industry": industry,
+            "volatility_60d": volatility,
+        }
 
     async def _load_market_data(
         self, start_date: Any, end_date: Any, require_qfq_close: bool = False

@@ -1,6 +1,6 @@
 from datetime import date
 from math import isfinite
-from typing import Iterable
+from collections.abc import Iterable, Mapping
 
 from app.models.quant_research import RebalanceFrequency
 from app.services.quant_research.backtest_metrics import build_backtest_metrics
@@ -9,7 +9,7 @@ class BacktestService:
     def run(
         self,
         trading_days: Iterable[date],
-        rebalance_targets: dict[date, list[str]],
+        rebalance_targets: dict[date, Iterable[str] | Mapping[str, float]],
         prices_by_date: dict[date, dict[str, dict]],
         initial_cash: float,
         cost_rules: dict[str, float],
@@ -31,7 +31,7 @@ class BacktestService:
             raise ValueError("initial_cash must be positive")
 
         pending_signals = sorted(rebalance_targets.items())
-        pending_targets: list[str] | None = None
+        pending_targets: Iterable[str] | Mapping[str, float] | None = None
         next_signal_index = 0
 
         cash = float(initial_cash)
@@ -57,20 +57,20 @@ class BacktestService:
                 next_signal_index < len(pending_signals)
                 and pending_signals[next_signal_index][0] < session
             ):
-                pending_targets = list(pending_signals[next_signal_index][1])
+                pending_targets = pending_signals[next_signal_index][1]
                 next_signal_index += 1
 
             targets = pending_targets
             execution_prices: dict[str, float] = {}
             session_fills: list[dict] = []
-            required_codes = set(positions) | set(targets or [])
+            required_codes = set(positions) | self._target_codes(targets)
             if targets is not None and not all(
                 self._has_valid_raw_price(daily_prices, code, "raw_open")
                 for code in required_codes
             ):
                 targets = None
             if targets is not None:
-                execution_codes = sorted(set(positions) | set(targets))
+                execution_codes = sorted(set(positions) | self._target_codes(targets))
                 execution_prices = {
                     code: self._required_raw_price(daily_prices, code, "raw_open")
                     for code in execution_codes
@@ -152,7 +152,7 @@ class BacktestService:
 
         if pending_targets is not None:
             final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
-            required_codes = set(positions) | set(pending_targets)
+            required_codes = set(positions) | self._target_codes(pending_targets)
             missing_code = next(
                 (
                     code
@@ -177,7 +177,7 @@ class BacktestService:
     def _run_raw(
         self,
         trading_days: Iterable[date],
-        rebalance_targets: dict[date, list[str]],
+        rebalance_targets: dict[date, Iterable[str] | Mapping[str, float]],
         prices_by_date: dict[date, dict[str, dict]],
         initial_cash: float,
         cost_rules: dict[str, float],
@@ -188,7 +188,7 @@ class BacktestService:
             raise ValueError("initial_cash must be positive")
 
         pending_signals = sorted(rebalance_targets.items())
-        pending_targets: list[str] | None = None
+        pending_targets: Iterable[str] | Mapping[str, float] | None = None
         next_signal_index = 0
         cash = float(initial_cash)
         positions: dict[str, int] = {}
@@ -210,18 +210,18 @@ class BacktestService:
                 next_signal_index < len(pending_signals)
                 and pending_signals[next_signal_index][0] < session
             ):
-                pending_targets = list(pending_signals[next_signal_index][1])
+                pending_targets = pending_signals[next_signal_index][1]
                 next_signal_index += 1
 
             targets = pending_targets
-            required_codes = set(positions) | set(targets or [])
+            required_codes = set(positions) | self._target_codes(targets)
             if targets is not None and not all(
                 self._has_valid_raw_price(daily_prices, code, "raw_open")
                 for code in required_codes
             ):
                 targets = None
             if targets is not None:
-                execution_codes = sorted(set(positions) | set(targets))
+                execution_codes = sorted(set(positions) | self._target_codes(targets))
                 execution_prices = {
                     code: self._required_raw_price(daily_prices, code, "raw_open")
                     for code in execution_codes
@@ -262,7 +262,7 @@ class BacktestService:
 
         if pending_targets is not None:
             final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
-            required_codes = set(positions) | set(pending_targets)
+            required_codes = set(positions) | self._target_codes(pending_targets)
             missing_code = next(
                 (
                     code
@@ -424,13 +424,13 @@ class BacktestService:
     def build_rebalance_orders(
         self,
         current_positions: dict[str, int],
-        target_codes: Iterable[str],
+        target_codes: Iterable[str] | Mapping[str, float],
         execution_prices: dict[str, float],
         portfolio_value: float,
     ) -> list[dict]:
-        """Build deterministic sell-first, equal-weight rebalance orders."""
-        targets = sorted(set(target_codes))
-        if not targets:
+        """构建确定性的先卖后买调仓订单，兼容等权代码列表与带权目标。"""
+        target_weights = self._target_weights(target_codes)
+        if not target_weights:
             return [
                 {
                     "side": "sell",
@@ -442,14 +442,15 @@ class BacktestService:
                 if quantity > 0
             ]
 
-        target_value = portfolio_value / len(targets)
         target_quantities = {
-            code: self.target_quantity(target_value, execution_prices[code])
-            for code in targets
+            code: self.target_quantity(
+                portfolio_value * weight, execution_prices[code]
+            )
+            for code, weight in target_weights.items()
         }
         sell_orders: list[dict] = []
         buy_orders: list[dict] = []
-        for code in sorted(set(current_positions) | set(targets)):
+        for code in sorted(set(current_positions) | set(target_weights)):
             current_quantity = current_positions.get(code, 0)
             target_quantity = target_quantities.get(code, 0)
             difference = target_quantity - current_quantity
@@ -472,3 +473,34 @@ class BacktestService:
                     }
                 )
         return sell_orders + buy_orders
+
+    @staticmethod
+    def _target_codes(
+        targets: Iterable[str] | Mapping[str, float] | None,
+    ) -> set[str]:
+        if targets is None:
+            return set()
+        return {str(code) for code in (targets.keys() if isinstance(targets, Mapping) else targets)}
+
+    @classmethod
+    def _target_weights(
+        cls, target_codes: Iterable[str] | Mapping[str, float]
+    ) -> dict[str, float]:
+        if not isinstance(target_codes, Mapping):
+            codes = sorted(set(target_codes))
+            return {code: 1.0 / len(codes) for code in codes} if codes else {}
+
+        weights: dict[str, float] = {}
+        for code, value in target_codes.items():
+            normalized_code = str(code).strip()
+            try:
+                weight = float(value)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"invalid_target_weight:{normalized_code}") from error
+            if not normalized_code or not isfinite(weight) or weight < 0:
+                raise ValueError(f"invalid_target_weight:{normalized_code}")
+            if weight > 0:
+                weights[normalized_code] = weight
+        if sum(weights.values()) > 1.0 + 1e-12:
+            raise ValueError("invalid_target_weight_total")
+        return dict(sorted(weights.items()))
