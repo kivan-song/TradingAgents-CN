@@ -105,6 +105,26 @@ def test_drawdown_guard_triggers_each_limit_at_exact_threshold():
     assert decision.diagnostics["drawdown"] == pytest.approx(-0.045)
 
 
+def test_drawdown_guard_records_first_equity_as_recent_low_on_initialization():
+    guard = DrawdownGuard()
+    trade_date = date(2024, 1, 2)
+
+    decision = guard.update(trade_date, 100.0, 1.0)
+
+    assert decision.diagnostics["recent_low_date"] == trade_date
+
+
+def test_drawdown_guard_resets_recent_low_date_when_equity_makes_new_high():
+    guard = DrawdownGuard()
+    start = date(2024, 1, 2)
+    guard.update(start, 100.0, 1.0)
+    guard.update(start + timedelta(days=1), 97.0, 1.0)
+
+    decision = guard.update(start + timedelta(days=2), 101.0, 1.0)
+
+    assert decision.diagnostics["recent_low_date"] == start + timedelta(days=2)
+
+
 def test_drawdown_guard_observes_five_days_then_recovers_one_tier_after_three_days_without_new_low():
     guard = DrawdownGuard()
     start = date(2024, 1, 2)

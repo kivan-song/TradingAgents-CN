@@ -52,11 +52,13 @@ class DrawdownGuard:
         if self.historical_peak is None:
             self.historical_peak = normalized_equity
             self._recent_low_equity = normalized_equity
+            self.recent_low_date = normalized_date
             return self._decision("drawdown_clear", normalized_market, 0.0, blocked_sell)
 
         if normalized_equity > self.historical_peak:
             self.historical_peak = normalized_equity
             self._recent_low_equity = normalized_equity
+            self.recent_low_date = normalized_date
 
         drawdown = normalized_equity / self.historical_peak - 1.0
         if not isfinite(drawdown):
