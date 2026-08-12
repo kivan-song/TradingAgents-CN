@@ -38,6 +38,8 @@ export interface ResearchRunRequest {
   start_date: string
   end_date: string
   frequency: RebalanceFrequency
+  top_n: number
+  initial_cash: number
   force_rebuild: boolean
 }
 

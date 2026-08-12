@@ -57,6 +57,7 @@ class BacktestRunService:
             "frequency",
             "universe_mode",
             "execution_rules_version",
+            "definition",
         )
         document = {
             "backtest_id": f"backtest-{uuid4().hex}",
@@ -201,25 +202,21 @@ class BacktestRunService:
         plans = research_run.get("plans", [])
         if not plans:
             raise ValueError("rebalance_plan_missing")
+        definition = research_run.get("definition")
+        if not isinstance(definition, dict):
+            raise ValueError("experiment_definition_missing")
         experiment = {
             "experiment_id": research_run["experiment_id"],
             "definition_hash": research_run.get("definition_hash"),
-            "definition": {
-                "strategy_id": research_run["strategy_version"],
-                "start_date": research_run["start_date"],
-                "end_date": research_run["end_date"],
-                "frequency": research_run["frequency"],
-                "top_n": 30,
-                "universe_mode": research_run.get("universe_mode", "transitional"),
-                "execution_rules_version": research_run.get("execution_rules_version", "raw_open_close_v1"),
-                "data_version": research_run["data_version"],
-            },
+            "definition": definition,
         }
         if not experiment["definition_hash"]:
             raise ValueError("experiment_definition_missing")
-        rebalance_targets = await self._load_targets(experiment["experiment_id"], plans)
+        rebalance_targets = await self._load_targets(
+            experiment["experiment_id"], plans, definition["top_n"]
+        )
         trading_days, prices_by_date, data_version = await self._load_market_data(
-            research_run["start_date"], self._as_date(research_run["end_date"]) + timedelta(days=31)
+            definition["start_date"], self._as_date(definition["end_date"]) + timedelta(days=31)
         )
         if data_version["status"] != "verified":
             reason = data_version.get("reason", "unknown")
@@ -229,7 +226,7 @@ class BacktestRunService:
             trading_days,
             rebalance_targets,
             prices_by_date,
-            100_000.0,
+            definition["initial_cash"],
             self.cost_rules,
         )
         result = self._serialize_dates(result)
@@ -239,8 +236,8 @@ class BacktestRunService:
             "definition_hash": experiment["definition_hash"],
             "definition": experiment["definition"],
             "research_run_id": research_run_id,
-            "strategy_version": research_run["strategy_version"],
-            "data_version": research_run["data_version"],
+            "strategy_version": definition["strategy_id"],
+            "data_version": definition["data_version"],
             "market_data_version": data_version,
             "corporate_action_mode": "unadjusted_raw_price",
             "warning": "不含公司行动调整",
@@ -267,13 +264,15 @@ class BacktestRunService:
             raise ValueError("experiments_not_comparable:market_data_version")
         return sorted(documents, key=lambda item: item["backtest_id"])
 
-    async def _load_targets(self, experiment_id: str, plans: list[dict]) -> dict[date, list[str]]:
+    async def _load_targets(
+        self, experiment_id: str, plans: list[dict], top_n: int
+    ) -> dict[date, list[str]]:
         targets: dict[date, list[str]] = {}
         for plan in plans:
             signal_date = self._as_date(plan["signal_date"])
             rows = await self.snapshots.find(
                 {"experiment_id": experiment_id, "signal_trade_date": signal_date.isoformat()}, {"_id": 0, "symbol": 1, "rank": 1}
-            ).sort("rank", 1).to_list(30)
+            ).sort("rank", 1).to_list(top_n)
             targets[signal_date] = [str(row["symbol"]).split(".")[0].zfill(6) for row in rows]
         return targets
 

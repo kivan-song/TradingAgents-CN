@@ -277,6 +277,33 @@ def test_submit_persists_all_plans_and_schedules_only_run_id():
     asyncio.run(scenario())
 
 
+def test_submit_persists_portfolio_parameters_in_experiment_definition():
+    """研究提交忽略请求组合参数或版本规则时，此测试应失败。"""
+
+    async def scenario():
+        service, repository, _, _ = make_service()
+        request = ResearchRunRequest(
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 2, 29),
+            frequency="weekly",
+            top_n=10,
+            initial_cash=100_000,
+        )
+
+        run = await service.submit(request)
+        inserted_run = await repository.get_run(run.run_id)
+
+        assert inserted_run["definition"]["top_n"] == 10
+        assert inserted_run["definition"]["initial_cash"] == 100_000
+        assert inserted_run["definition"]["execution_rules_version"] == "total_return_v2"
+        assert (
+            inserted_run["definition"]["corporate_action_mode"]
+            == "qfq_total_return_chain_v1"
+        )
+
+    asyncio.run(scenario())
+
+
 def test_default_mongo_repository_encodes_all_persisted_dates_as_iso_strings():
     """若运行、进度或快照日期以 BSON 不支持的 date 写入，此测试应失败。"""
 

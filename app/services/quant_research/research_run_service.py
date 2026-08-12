@@ -202,9 +202,11 @@ class ResearchRunService:
                 "start_date": request.start_date.isoformat(),
                 "end_date": request.end_date.isoformat(),
                 "frequency": request.frequency.value,
-                "top_n": 30,
+                "top_n": request.top_n,
+                "initial_cash": request.initial_cash,
                 "universe_mode": "transitional",
-                "execution_rules_version": "raw_open_close_v1",
+                "execution_rules_version": "total_return_v2",
+                "corporate_action_mode": "qfq_total_return_chain_v1",
                 "data_version": document["data_version"],
             }
         )

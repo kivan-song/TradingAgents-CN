@@ -7,12 +7,15 @@ from uuid import uuid4
 
 class ExperimentService:
     comparable_fields = (
+        "strategy_id",
         "start_date",
         "end_date",
         "frequency",
         "top_n",
+        "initial_cash",
         "universe_mode",
         "execution_rules_version",
+        "corporate_action_mode",
         "data_version",
     )
 

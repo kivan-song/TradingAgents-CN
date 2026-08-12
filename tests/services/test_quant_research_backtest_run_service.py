@@ -4,8 +4,6 @@ from datetime import date, datetime, timezone
 import pytest
 from bson import ObjectId
 
-from app.routers.quant_research import create_backtest
-from app.routers.quant_research import BacktestRunRequest
 from app.services.quant_research.backtest_run_service import (
     BacktestAlreadyRunningError,
     BacktestRunService,
@@ -158,6 +156,61 @@ def test_create_task_persists_queryable_queued_backtest():
     assert task["strategy_version"] == "strategy-v1"
     assert task["created_at"].tzinfo == timezone.utc
     assert backtests.inserted == [task]
+
+
+def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatch):
+    """回测若重建定义、固定持仓数或初始资金时，此测试应失败。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "total_return_v2",
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-1",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-31"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+    captured = {}
+
+    async def load_targets(experiment_id, plans, top_n):
+        captured["targets"] = (experiment_id, plans, top_n)
+        return {date(2024, 1, 31): ["600000"]}
+
+    async def load_market_data(_start_date, _end_date):
+        return [date(2024, 2, 1)], {date(2024, 2, 1): {}}, {"status": "verified"}
+
+    class CapturingBacktestService:
+        def run(self, *_args):
+            captured["initial_cash"] = _args[3]
+            return {"metrics": {}}
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BacktestService", CapturingBacktestService)
+
+    result = asyncio.run(service._run_unlocked("run-1"))
+
+    assert captured["targets"] == ("experiment-1", [{"signal_date": "2024-01-31"}], 10)
+    assert captured["initial_cash"] == 100_000
+    assert result["definition"] == definition
 
 
 def test_create_task_rejects_an_existing_active_task():
@@ -526,6 +579,8 @@ def test_backtest_run_uses_application_redis_client_by_default(monkeypatch):
 
 
 def test_create_backtest_returns_conflict_when_lock_is_held(monkeypatch):
+    from app.routers.quant_research import BacktestRunRequest, create_backtest
+
     class FakeBacktestService:
         async def create_task(self, _research_run_id):
             raise BacktestAlreadyRunningError("run-1")

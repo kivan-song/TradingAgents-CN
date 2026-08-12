@@ -72,6 +72,12 @@
             <el-radio value="weekly">周频</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="目标持仓数">
+          <el-input-number v-model="runForm.top_n" :min="1" :max="100" :precision="0" />
+        </el-form-item>
+        <el-form-item label="初始模拟资金">
+          <el-input-number v-model="runForm.initial_cash" :min="1" :precision="0" :step="10000" />
+        </el-form-item>
         <el-form-item><el-checkbox v-model="runForm.force_rebuild">强制重建已有快照</el-checkbox></el-form-item>
         <el-form-item>
           <el-button type="primary" :disabled="!canCreateRun" :loading="submittingRun" native-type="submit">
@@ -117,7 +123,14 @@ const loadingStrategy = ref(false)
 const loadingStatus = ref(false)
 const loadingRuns = ref(false)
 const submittingRun = ref(false)
-const runForm = ref<ResearchRunRequest>({ start_date: '', end_date: '', frequency: 'monthly', force_rebuild: false })
+const runForm = ref<ResearchRunRequest>({
+  start_date: '',
+  end_date: '',
+  frequency: 'monthly',
+  top_n: 10,
+  initial_cash: 100_000,
+  force_rebuild: false
+})
 
 const canCreateRun = computed(() => Boolean(status.value?.ready && runForm.value.start_date && runForm.value.end_date && runForm.value.start_date <= runForm.value.end_date))
 const statusLabel = (value: ResearchRunStatus) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]

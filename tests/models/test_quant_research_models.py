@@ -25,6 +25,20 @@ def test_研究运行请求使用预期默认值():
     assert request.force_rebuild is False
 
 
+def test_研究运行请求接受组合参数():
+    """移除组合参数或改变其值时，此测试应失败。"""
+    request = ResearchRunRequest(
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 12, 31),
+        frequency="weekly",
+        top_n=10,
+        initial_cash=100_000,
+    )
+
+    assert request.top_n == 10
+    assert request.initial_cash == 100_000
+
+
 def test_研究运行请求拒绝非_tushare_研究源():
     """移除研究源约束时，此测试应失败。"""
     with pytest.raises(ValidationError):
