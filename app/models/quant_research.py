@@ -15,8 +15,8 @@ class RebalanceFrequency(str, Enum):
 class BacktestRequest(BaseModel):
     start_date: date
     end_date: date
-    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
-    top_n: int = Field(default=30, ge=1, le=100)
+    frequency: RebalanceFrequency = RebalanceFrequency.WEEKLY
+    top_n: int = Field(default=10, ge=1, le=100)
 
 
 class SnapshotPreviewRequest(BaseModel):
