@@ -59,14 +59,17 @@ class BacktestRunService:
         if research_run is None:
             raise KeyError("research_run_not_found")
         definition = research_run.get("definition")
-        if isinstance(definition, dict):
-            missing_fields = [
-                field
-                for field in ("initial_cash", "corporate_action_mode")
-                if field not in definition
-            ]
-            if missing_fields:
-                raise ResearchRunRebuildRequiredError(missing_fields)
+        if not isinstance(definition, dict):
+            raise ResearchRunRebuildRequiredError(
+                ["initial_cash", "corporate_action_mode"]
+            )
+        missing_fields = [
+            field
+            for field in ("initial_cash", "corporate_action_mode")
+            if field not in definition
+        ]
+        if missing_fields:
+            raise ResearchRunRebuildRequiredError(missing_fields)
 
         reproducible_fields = (
             "experiment_id",

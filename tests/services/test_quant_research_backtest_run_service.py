@@ -145,6 +145,10 @@ def test_create_task_persists_queryable_queued_backtest():
                     "data_version": "data-v1",
                     "experiment_id": "experiment-1",
                     "definition_hash": "definition-1",
+                    "definition": {
+                        "initial_cash": 100_000,
+                        "corporate_action_mode": "unadjusted_raw_price",
+                    },
                     "start_date": "2024-01-01",
                     "end_date": "2024-12-31",
                     "frequency": "monthly",
@@ -197,6 +201,36 @@ def test_create_task_rejects_legacy_definition_that_requires_rebuild():
         ),
     ):
         asyncio.run(service.create_task("legacy-run"))
+
+    assert backtests.inserted == []
+
+
+def test_create_task_rejects_legacy_run_without_definition():
+    """存量研究运行缺少完整定义时，必须在创建回测前受控拒绝。"""
+    backtests = BacktestsCollection()
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "legacy-run-without-definition",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "^research_run_rebuild_required:missing_initial_cash,corporate_action_mode:"
+            "请重建研究运行后再创建回测$"
+        ),
+    ):
+        asyncio.run(service.create_task("legacy-run-without-definition"))
 
     assert backtests.inserted == []
 
@@ -307,7 +341,15 @@ def test_create_task_rejects_an_existing_active_task():
     service = BacktestRunService(
         {
             "stock_daily_quotes": None,
-            "quant_research_runs": RunsCollection({"run_id": "run-1"}),
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-1",
+                    "definition": {
+                        "initial_cash": 100_000,
+                        "corporate_action_mode": "unadjusted_raw_price",
+                    },
+                }
+            ),
             "quant_research_factor_snapshots": None,
             "quant_research_backtests": backtests,
         }
@@ -322,7 +364,15 @@ def test_create_task_allows_only_one_concurrent_active_task():
     service = BacktestRunService(
         {
             "stock_daily_quotes": None,
-            "quant_research_runs": RunsCollection({"run_id": "run-1"}),
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "run-1",
+                    "definition": {
+                        "initial_cash": 100_000,
+                        "corporate_action_mode": "unadjusted_raw_price",
+                    },
+                }
+            ),
             "quant_research_factor_snapshots": None,
             "quant_research_backtests": backtests,
         }
