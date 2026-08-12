@@ -39,6 +39,18 @@ class ResearchRunRebuildRequiredError(ValueError):
         )
 
 
+class UnsupportedResearchRunDefinitionError(ValueError):
+    """当前回测引擎不支持该研究定义，必须重建后再执行。"""
+
+    error_code = "research_run_rebuild_required"
+
+    def __init__(self, unsupported_fields: list[tuple[str, Any]]):
+        details = ":".join(f"{field}={value}" for field, value in unsupported_fields)
+        super().__init__(
+            f"{self.error_code}:{details}:请重建研究运行后再创建回测"
+        )
+
+
 class BacktestRunService:
     collection_name = "quant_research_backtests"
     market_data_batch_size = 10_000
@@ -70,6 +82,7 @@ class BacktestRunService:
         ]
         if missing_fields:
             raise ResearchRunRebuildRequiredError(missing_fields)
+        self._validate_supported_definition(definition)
 
         reproducible_fields = (
             "experiment_id",
@@ -230,6 +243,7 @@ class BacktestRunService:
         definition = research_run.get("definition")
         if not isinstance(definition, dict):
             raise ValueError("experiment_definition_missing")
+        self._validate_supported_definition(definition)
         experiment = {
             "experiment_id": research_run["experiment_id"],
             "definition_hash": research_run.get("definition_hash"),
@@ -344,6 +358,26 @@ class BacktestRunService:
     @staticmethod
     def _as_date(value: Any) -> date:
         return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+    @staticmethod
+    def _validate_supported_definition(definition: dict) -> None:
+        unsupported_fields = []
+        if (
+            "execution_rules_version" in definition
+            and definition["execution_rules_version"] != "raw_open_close_v1"
+        ):
+            unsupported_fields.append(
+                ("unsupported_execution_rules_version", definition["execution_rules_version"])
+            )
+        if (
+            "corporate_action_mode" in definition
+            and definition["corporate_action_mode"] != "unadjusted_raw_price"
+        ):
+            unsupported_fields.append(
+                ("unsupported_corporate_action_mode", definition["corporate_action_mode"])
+            )
+        if unsupported_fields:
+            raise UnsupportedResearchRunDefinitionError(unsupported_fields)
 
     @staticmethod
     def _serialize_dates(value: Any) -> Any:

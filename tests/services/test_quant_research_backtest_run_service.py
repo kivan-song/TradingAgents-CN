@@ -235,6 +235,44 @@ def test_create_task_rejects_legacy_run_without_definition():
     assert backtests.inserted == []
 
 
+def test_create_task_rejects_legacy_total_return_definition_until_rebuilt():
+    """任务一只允许原始价格口径，总收益定义必须等任务二实现后重建。"""
+    backtests = BacktestsCollection()
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "legacy-total-return-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": {
+                        "strategy_id": "strategy-v1",
+                        "top_n": 10,
+                        "initial_cash": 100_000,
+                        "execution_rules_version": "total_return_v2",
+                        "corporate_action_mode": "qfq_total_return_chain_v1",
+                    },
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "^research_run_rebuild_required:unsupported_execution_rules_version="
+            "total_return_v2:unsupported_corporate_action_mode="
+            "qfq_total_return_chain_v1:"
+        ),
+    ):
+        asyncio.run(service.create_task("legacy-total-return-run"))
+
+    assert backtests.inserted == []
+
+
 def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatch):
     """回测若重建定义、固定持仓数或初始资金时，此测试应失败。"""
     definition = {
