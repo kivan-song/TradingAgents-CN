@@ -88,7 +88,7 @@ class ResearchRunDetail(BaseModel):
     strategy_version: str
     data_version: str
     research_source: Literal["tushare"] = "tushare"
-    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
+    frequency: RebalanceFrequency = RebalanceFrequency.WEEKLY
     status: ResearchRunStatus = ResearchRunStatus.QUEUED
     stage: ResearchRunStage = ResearchRunStage.PLANNING
     start_date: date
@@ -189,7 +189,7 @@ class FactorSnapshotResponse(BaseModel):
     strategy_version: str
     data_version: str
     research_source: Literal["tushare"] = "tushare"
-    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
+    frequency: RebalanceFrequency = RebalanceFrequency.WEEKLY
     signal_date: date
     symbol: str
     rank: int = Field(ge=1)

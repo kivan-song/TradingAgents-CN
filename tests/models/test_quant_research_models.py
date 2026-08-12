@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from app.models.quant_research import (
     FactorSnapshotResponse,
+    RebalanceFrequency,
     ResearchRunDetail,
     ResearchRunRequest,
     ResearchRunStage,
@@ -104,10 +105,39 @@ def test_运行详情和因子快照保留复现与进度字段():
     assert detail.status is ResearchRunStatus.QUEUED
     assert detail.stage is ResearchRunStage.PLANNING
     assert detail.current_signal_date is None
+    assert detail.frequency is RebalanceFrequency.WEEKLY
     assert detail.universe_mode == "transitional"
     assert snapshot.research_source == "tushare"
-    assert snapshot.frequency.value == "monthly"
+    assert snapshot.frequency is RebalanceFrequency.WEEKLY
     assert snapshot.universe_mode == "transitional"
+
+
+@pytest.mark.parametrize(
+    "model_factory",
+    [
+        lambda: ResearchRunDetail(
+            run_id="run-001",
+            strategy_version="a_share_quality_value_momentum_v1",
+            data_version="2021-12-31",
+            frequency="monthly",
+            start_date=date(2021, 1, 1),
+            end_date=date(2021, 12, 31),
+        ),
+        lambda: FactorSnapshotResponse(
+            run_id="run-001",
+            strategy_version="a_share_quality_value_momentum_v1",
+            data_version="2021-12-31",
+            frequency="monthly",
+            signal_date=date(2021, 12, 31),
+            symbol="000001.SZ",
+            rank=1,
+            factor_scores={"质量": 0.8},
+        ),
+    ],
+    ids=["运行详情", "因子快照"],
+)
+def test_研究运行详情与因子快照兼容显式月频(model_factory):
+    assert model_factory().frequency is RebalanceFrequency.MONTHLY
 
 
 @pytest.mark.parametrize(
