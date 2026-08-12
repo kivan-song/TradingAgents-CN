@@ -90,18 +90,33 @@ export interface FactorSnapshotResult {
 export interface BacktestResult {
   backtest_id: string
   strategy_version: string
-  warning: string
-  corporate_action_mode: string
-  metrics: {
-    cumulative_return: number
-    annualized_return: number
-    max_drawdown: number
-    annualized_volatility: number
-    sharpe_ratio: number
-    turnover: number
-    transaction_cost: number
-    fill_count: number
-  }
+  warning?: string | null
+  corporate_action_mode?: string | null
+  metrics: BacktestMetrics
+}
+
+export interface BacktestMetrics {
+  cumulative_return?: number | null
+  net_return?: number | null
+  gross_return?: number | null
+  annualized_return?: number | null
+  max_drawdown?: number | null
+  max_drawdown_duration?: number | null
+  annualized_volatility?: number | null
+  sharpe_ratio?: number | null
+  sortino_ratio?: number | null
+  calmar_ratio?: number | null
+  turnover?: number | null
+  two_sided_turnover?: number | null
+  annualized_turnover?: number | null
+  transaction_cost?: number | null
+  cost_to_gross_profit?: number | null
+  fill_count?: number | null
+}
+
+export interface BacktestDefinition {
+  top_n?: number | null
+  initial_cash?: number | null
 }
 
 export type BacktestRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -131,6 +146,8 @@ export interface BacktestRunDetail {
   warning?: string
   corporate_action_mode?: string
   execution_rules_version?: string
+  corporate_action_adjustments?: Array<Record<string, unknown>> | null
+  definition?: BacktestDefinition | null
 }
 
 export const quantResearchApi = {

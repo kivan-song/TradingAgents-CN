@@ -85,6 +85,30 @@ class ResearchRunDetail(BaseModel):
     universe_mode: str = "transitional"
 
 
+class BacktestMetrics(BaseModel):
+    cumulative_return: float | None = None
+    net_return: float | None = None
+    gross_return: float | None = None
+    annualized_return: float | None = None
+    max_drawdown: float | None = None
+    max_drawdown_duration: int | None = None
+    annualized_volatility: float | None = None
+    sharpe_ratio: float | None = None
+    sortino_ratio: float | None = None
+    calmar_ratio: float | None = None
+    turnover: float | None = None
+    two_sided_turnover: float | None = None
+    annualized_turnover: float | None = None
+    transaction_cost: float | None = None
+    cost_to_gross_profit: float | None = None
+    fill_count: int | None = None
+
+
+class BacktestDefinition(BaseModel):
+    top_n: int | None = None
+    initial_cash: float | None = None
+
+
 class BacktestRunDetail(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
@@ -97,9 +121,15 @@ class BacktestRunDetail(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     error_summary: str | None = None
-    metrics: dict | None = None
+    metrics: BacktestMetrics | None = None
     equity_curve: list[dict] | None = None
     fills: list[dict] | None = None
+    rejections: list[dict] | None = None
+    corporate_action_adjustments: list[dict] | None = None
+    definition: BacktestDefinition | None = None
+    warning: str | None = None
+    corporate_action_mode: str | None = None
+    execution_rules_version: str | None = None
 
 
 class FactorSnapshotResponse(BaseModel):
