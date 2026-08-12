@@ -73,6 +73,8 @@ def build_target_weights(
     ]
     retained = _ordered(retained)
     permitted_entries = max(0, rules.max_positions - len(retained))
+    if current:
+        permitted_entries = min(permitted_entries, rules.max_replacements)
 
     candidates = [
         security

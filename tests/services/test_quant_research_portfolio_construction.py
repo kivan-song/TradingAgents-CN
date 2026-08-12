@@ -64,7 +64,45 @@ def test_builder_replaces_disqualified_holdings_without_using_replacement_limit(
         constraints=PortfolioConstraints(max_positions=6, max_replacements=1),
     )
 
-    assert set(weights) == {"A", "B", "N1", "N2", "N3", "N4"}
+    assert set(weights) == {"A", "B", "N1"}
+
+
+def test_builder_exits_all_disqualified_holdings_but_limits_replenishment_to_three():
+    ranked = [
+        security("D1", 1, eligible=False),
+        security("D2", 2, eligible=False),
+        security("D3", 3, eligible=False),
+        security("D4", 4, eligible=False),
+        security("D5", 5, eligible=False),
+        security("N1", 6),
+        security("N2", 7),
+        security("N3", 8),
+        security("N4", 9),
+        security("N5", 10),
+    ]
+    current = {"D1", "D2", "D3", "D4", "D5"}
+
+    weights = build_target_weights(
+        ranked,
+        current_codes=current,
+        constraints=PortfolioConstraints(max_positions=5, max_replacements=3),
+    )
+
+    assert not (set(weights) & current)
+    assert set(weights) == {"N1", "N2", "N3"}
+    assert len(set(weights) - current) <= 3
+
+
+def test_builder_allows_empty_portfolio_to_fill_all_positions_despite_replacement_limit():
+    ranked = [security(f"N{index}", index) for index in range(1, 6)]
+
+    weights = build_target_weights(
+        ranked,
+        current_codes=set(),
+        constraints=PortfolioConstraints(max_positions=5, max_replacements=1),
+    )
+
+    assert set(weights) == {"N1", "N2", "N3", "N4", "N5"}
 
 
 def test_builder_gradually_reduces_qualified_holdings_that_exceed_position_limit():
