@@ -233,6 +233,43 @@ def test_backtest_full_sell_records_auditable_corporate_action_adjustment():
     ]
 
 
+def test_backtest_sell_cost_reduces_equity_without_being_added_to_corporate_action_adjustment():
+    prices_by_date = {
+        date(2024, 1, 3): {
+            "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}
+        },
+        date(2024, 1, 4): {
+            "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}
+        },
+    }
+    rebalance_targets = {
+        date(2024, 1, 2): ["000001"],
+        date(2024, 1, 3): [],
+    }
+
+    no_cost_result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets=rebalance_targets,
+        prices_by_date=prices_by_date,
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+    cost_result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets=rebalance_targets,
+        prices_by_date=prices_by_date,
+        initial_cash=10_005.0,
+        cost_rules={"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005},
+    )
+
+    assert no_cost_result["metrics"]["transaction_cost"] == 0.0
+    assert cost_result["metrics"]["transaction_cost"] == 15.0
+    assert cost_result["equity_curve"][-1]["equity"] == (
+        no_cost_result["equity_curve"][-1]["equity"] - 10.0
+    )
+    assert cost_result["equity_curve"][-1]["corporate_action_adjustment"] == 0.0
+
+
 def test_backtest_rejects_held_stock_without_valid_qfq_close():
     with pytest.raises(ValueError, match="missing_or_invalid_qfq_close:000001"):
         BacktestService().run(

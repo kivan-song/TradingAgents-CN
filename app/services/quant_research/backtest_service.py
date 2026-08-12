@@ -90,9 +90,7 @@ class BacktestService:
                         )
                         position_measurement_values[code] -= released_measurement_value
                         raw_sell_notional = fill["quantity"] * fill["price"]
-                        adjustment = released_measurement_value - (
-                            raw_sell_notional - fill["cost"]
-                        )
+                        adjustment = released_measurement_value - raw_sell_notional
                         corporate_action_adjustment += adjustment
                         corporate_action_adjustments.append(
                             {
