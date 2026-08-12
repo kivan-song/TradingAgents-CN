@@ -248,7 +248,7 @@ def test_default_research_run_uses_defensive_weekly_strategy_and_persists_defini
     asyncio.run(scenario())
 
 
-def test_research_run_request_uses_registry_constraints_and_exposes_all_strategies(monkeypatch):
+def test_research_run_request_uses_registry_constraints_and_preserves_legacy_strategy_defaults(monkeypatch):
     """策略注册表发生变更但请求仍能写入不兼容定义时，此测试应失败。"""
 
     async def scenario():
@@ -302,20 +302,23 @@ def test_research_run_request_uses_registry_constraints_and_exposes_all_strategi
             )
             assert invalid_positions.status_code == 422
 
-            legacy_run = await client.post(
-                "/api/quant-research/research-runs",
-                json={
-                    "start_date": "2024-01-01",
-                    "end_date": "2024-02-29",
-                    "strategy_version": "a_share_quality_value_momentum_v1",
-                    "frequency": "monthly",
-                    "top_n": 30,
-                },
-            )
-            assert legacy_run.status_code == 200
-            persisted = await repository.get_run(legacy_run.json()["data"]["run_id"])
-            assert persisted["definition"]["strategy_id"] == "a_share_quality_value_momentum_v1"
-            assert persisted["definition"]["frequency"] == "monthly"
-            assert persisted["definition"]["top_n"] == 30
+            for strategy_version, frequency in [
+                ("a_share_quality_value_momentum_v1", "monthly"),
+                ("a_share_quality_value_robust_trend_v2", "weekly"),
+            ]:
+                legacy_run = await client.post(
+                    "/api/quant-research/research-runs",
+                    json={
+                        "start_date": "2024-01-01",
+                        "end_date": "2024-02-29",
+                        "strategy_version": strategy_version,
+                        "frequency": frequency,
+                    },
+                )
+                assert legacy_run.status_code == 200
+                persisted = await repository.get_run(legacy_run.json()["data"]["run_id"])
+                assert persisted["definition"]["strategy_id"] == strategy_version
+                assert persisted["definition"]["frequency"] == frequency
+                assert persisted["definition"]["top_n"] == 30
 
     asyncio.run(scenario())

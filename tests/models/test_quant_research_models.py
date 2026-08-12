@@ -19,8 +19,9 @@ def test_研究运行请求使用预期默认值():
         end_date=date(2021, 12, 31),
     )
 
-    assert request.frequency.value == "monthly"
-    assert request.strategy_version == "a_share_quality_value_momentum_v1"
+    assert request.frequency.value == "weekly"
+    assert request.strategy_version == "a_share_defensive_multifactor_v3"
+    assert request.top_n == 10
     assert request.research_source == "tushare"
     assert request.force_rebuild is False
 

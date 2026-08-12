@@ -29,7 +29,9 @@ def test_strategy_endpoint_returns_default_strategy_for_authenticated_user():
     response = asyncio.run(get_strategy({"id": "user-1"}))
 
     assert response["success"] is True
-    assert response["data"]["id"] == "a_share_quality_value_momentum_v1"
+    assert response["data"]["id"] == "a_share_defensive_multifactor_v3"
+    assert response["data"]["frequencies"] == ["weekly"]
+    assert response["data"]["top_n"] == 10
 
 
 def test_data_status_endpoint_returns_service_status(monkeypatch):
@@ -200,7 +202,7 @@ def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
         async def list_runs(self):
             return [
                 {
-                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
                     "data_version": "2024-01-31",
                     "status": "succeeded",
                     "updated_at": "2024-02-01T00:00:00+00:00",
@@ -222,7 +224,7 @@ def test_preview_reads_snapshot_instead_of_computing(monkeypatch):
         preview_candidates(SnapshotPreviewRequest(signal_date=date(2024, 1, 31)), {"id": "user-1"})
     )
 
-    assert len(response["data"]["candidates"]) == 30
+    assert len(response["data"]["candidates"]) == 10
     assert response["data"]["candidates"][0]["rank"] == 1
 
 
@@ -233,19 +235,19 @@ def test_preview_uses_latest_completed_run_version_that_contains_signal_date(mon
         async def list_runs(self):
             return [
                 {
-                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
                     "data_version": "2024-03-31",
                     "status": "queued",
                     "updated_at": "2024-04-02T00:00:00+00:00",
                 },
                 {
-                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
                     "data_version": "2024-02-29",
                     "status": "succeeded",
                     "updated_at": "2024-03-01T00:00:00+00:00",
                 },
                 {
-                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
                     "data_version": "2024-03-31",
                     "status": "partial_success",
                     "updated_at": "2024-04-01T00:00:00+00:00",
