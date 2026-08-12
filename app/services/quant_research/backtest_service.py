@@ -30,9 +30,18 @@ class BacktestService:
         equity_curve: list[dict] = []
         position_measurement_values: dict[str, float] = {}
         last_qfq_closes: dict[str, float] = {}
+        corporate_action_adjustment = 0.0
+        corporate_action_adjustments: list[dict] = []
 
         for session in sessions:
             daily_prices = prices_by_date.get(session, {})
+            for code in positions:
+                qfq_close = self._required_qfq_close(daily_prices, code)
+                previous_qfq_close = last_qfq_closes.get(code)
+                if previous_qfq_close is None:
+                    raise ValueError(f"missing_or_invalid_qfq_close:{code}")
+                position_measurement_values[code] *= qfq_close / previous_qfq_close
+                last_qfq_closes[code] = qfq_close
             while (
                 next_signal_index < len(pending_signals)
                 and pending_signals[next_signal_index][0] < session
@@ -42,7 +51,7 @@ class BacktestService:
 
             targets = pending_targets
             execution_prices: dict[str, float] = {}
-            rebalanced_codes: set[str] = set()
+            session_fills: list[dict] = []
             required_codes = set(positions) | set(targets or [])
             if targets is not None and not all(
                 self._has_valid_raw_price(daily_prices, code, "raw_open")
@@ -62,15 +71,52 @@ class BacktestService:
                 orders = self.build_rebalance_orders(
                     positions, targets, execution_prices, portfolio_value
                 )
+                pre_trade_positions = dict(positions)
                 execution_result = self.execute_orders(
                     cash, positions, orders, cost_rules
                 )
                 cash = execution_result["cash"]
                 positions = execution_result["positions"]
-                fills.extend(
-                    [{**fill, "execution_date": session} for fill in execution_result["fills"]]
-                )
-                rebalanced_codes = {fill["code"] for fill in execution_result["fills"]}
+                session_fills = execution_result["fills"]
+                fills.extend([{**fill, "execution_date": session} for fill in session_fills])
+                for fill in session_fills:
+                    code = fill["code"]
+                    if fill["side"] == "sell":
+                        pre_trade_quantity = pre_trade_positions[code]
+                        released_measurement_value = (
+                            position_measurement_values[code]
+                            * fill["quantity"]
+                            / pre_trade_quantity
+                        )
+                        position_measurement_values[code] -= released_measurement_value
+                        raw_sell_notional = fill["quantity"] * fill["price"]
+                        adjustment = released_measurement_value - (
+                            raw_sell_notional - fill["cost"]
+                        )
+                        corporate_action_adjustment += adjustment
+                        corporate_action_adjustments.append(
+                            {
+                                "trade_date": session,
+                                "code": code,
+                                "quantity": fill["quantity"],
+                                "raw_sell_notional": round(raw_sell_notional, 2),
+                                "released_measurement_value": round(
+                                    released_measurement_value, 2
+                                ),
+                                "adjustment": round(adjustment, 2),
+                            }
+                        )
+                        if positions.get(code, 0) == 0:
+                            del position_measurement_values[code]
+                            del last_qfq_closes[code]
+                    else:
+                        position_measurement_values[code] = (
+                            position_measurement_values.get(code, 0.0)
+                            + fill["quantity"] * fill["price"]
+                        )
+                        last_qfq_closes[code] = self._required_qfq_close(
+                            daily_prices, code
+                        )
                 rejections.extend(
                     [
                         {**rejection, "execution_date": session}
@@ -79,21 +125,20 @@ class BacktestService:
                 )
                 pending_targets = None
 
-            if positions:
-                close_value = 0.0
-                for code, quantity in positions.items():
-                    qfq_close = self._required_qfq_close(daily_prices, code)
-                    if code in rebalanced_codes:
-                        position_measurement_values[code] = quantity * execution_prices[code]
-                    else:
-                        previous_qfq_close = last_qfq_closes.get(code)
-                        if previous_qfq_close is None:
-                            raise ValueError(f"missing_or_invalid_qfq_close:{code}")
-                        position_measurement_values[code] *= qfq_close / previous_qfq_close
-                    last_qfq_closes[code] = qfq_close
-                    close_value += position_measurement_values[code]
+            if positions or session_fills:
+                close_value = sum(position_measurement_values.values())
                 equity_curve.append(
-                    {"trade_date": session, "equity": round(cash + close_value, 2)}
+                    {
+                        "trade_date": session,
+                        "cash": round(cash, 2),
+                        "position_value": round(close_value, 2),
+                        "corporate_action_adjustment": round(
+                            corporate_action_adjustment, 2
+                        ),
+                        "equity": round(
+                            cash + close_value + corporate_action_adjustment, 2
+                        ),
+                    }
                 )
 
         if pending_targets is not None:
@@ -116,6 +161,7 @@ class BacktestService:
             "fills": fills,
             "rejections": rejections,
             "equity_curve": equity_curve,
+            "corporate_action_adjustments": corporate_action_adjustments,
             "metrics": self._build_metrics(initial_cash, equity_curve, fills),
         }
 

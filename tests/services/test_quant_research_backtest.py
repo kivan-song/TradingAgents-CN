@@ -103,12 +103,134 @@ def test_backtest_values_cross_day_holdings_by_qfq_close_ratio_after_ex_rights()
         }
     ]
     assert result["equity_curve"] == [
-        {"trade_date": date(2024, 1, 3), "equity": 10_000.0},
-        {"trade_date": date(2024, 1, 4), "equity": 10_000.0},
+        {
+            "trade_date": date(2024, 1, 3),
+            "cash": 0.0,
+            "position_value": 10_000.0,
+            "corporate_action_adjustment": 0.0,
+            "equity": 10_000.0,
+        },
+        {
+            "trade_date": date(2024, 1, 4),
+            "cash": 0.0,
+            "position_value": 10_000.0,
+            "corporate_action_adjustment": 0.0,
+            "equity": 10_000.0,
+        },
     ]
+    assert result["corporate_action_adjustments"] == []
     assert result["metrics"]["cumulative_return"] == 0.0
     assert result["metrics"]["turnover"] == 1.0
     assert result["metrics"]["transaction_cost"] == 0.0
+
+
+def test_backtest_partial_sell_preserves_remaining_measurement_after_ex_rights():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets={
+            date(2024, 1, 2): ["000001"],
+            date(2024, 1, 3): ["000001", "000002"],
+        },
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 5.0}
+            },
+            date(2024, 1, 4): {
+                "000001": {"raw_open": 9.0, "raw_close": 9.0, "qfq_close": 5.0},
+                "000002": {"raw_open": 9.0, "raw_close": 9.0, "qfq_close": 9.0},
+            },
+        },
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["positions"] == {"000001": 500, "000002": 500}
+    assert result["equity_curve"][-1] == {
+        "trade_date": date(2024, 1, 4),
+        "cash": 0.0,
+        "position_value": 9_500.0,
+        "corporate_action_adjustment": 500.0,
+        "equity": 10_000.0,
+    }
+    assert result["corporate_action_adjustments"] == [
+        {
+            "trade_date": date(2024, 1, 4),
+            "code": "000001",
+            "quantity": 500,
+            "raw_sell_notional": 4_500.0,
+            "released_measurement_value": 5_000.0,
+            "adjustment": 500.0,
+        }
+    ]
+
+
+def test_backtest_increase_preserves_old_measurement_and_adds_new_notional():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets={
+            date(2024, 1, 2): ["000001", "000002"],
+            date(2024, 1, 3): ["000001"],
+        },
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 5.0},
+                "000002": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0},
+            },
+            date(2024, 1, 4): {
+                "000001": {"raw_open": 9.0, "raw_close": 9.0, "qfq_close": 5.0},
+                "000002": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0},
+            },
+        },
+        initial_cash=20_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["positions"] == {"000001": 2_100}
+    assert result["equity_curve"][-1] == {
+        "trade_date": date(2024, 1, 4),
+        "cash": 100.0,
+        "position_value": 19_900.0,
+        "corporate_action_adjustment": 0.0,
+        "equity": 20_000.0,
+    }
+
+
+def test_backtest_full_sell_records_auditable_corporate_action_adjustment():
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets={
+            date(2024, 1, 2): ["000001"],
+            date(2024, 1, 3): [],
+        },
+        prices_by_date={
+            date(2024, 1, 3): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 5.0}
+            },
+            date(2024, 1, 4): {
+                "000001": {"raw_open": 9.0, "raw_close": 9.0, "qfq_close": 5.0}
+            },
+        },
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result["equity_curve"][-1] == {
+        "trade_date": date(2024, 1, 4),
+        "cash": 9_000.0,
+        "position_value": 0.0,
+        "corporate_action_adjustment": 1_000.0,
+        "equity": 10_000.0,
+    }
+    assert result["corporate_action_adjustments"] == [
+        {
+            "trade_date": date(2024, 1, 4),
+            "code": "000001",
+            "quantity": 1_000,
+            "raw_sell_notional": 9_000.0,
+            "released_measurement_value": 10_000.0,
+            "adjustment": 1_000.0,
+        }
+    ]
 
 
 def test_backtest_rejects_held_stock_without_valid_qfq_close():
