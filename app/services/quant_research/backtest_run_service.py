@@ -26,6 +26,19 @@ class BacktestTaskAlreadyActiveError(RuntimeError):
     """同一研究运行已有排队或执行中的回测任务。"""
 
 
+class ResearchRunRebuildRequiredError(ValueError):
+    """旧版研究运行缺少回测定义字段，必须重建。"""
+
+    error_code = "research_run_rebuild_required"
+
+    def __init__(self, missing_fields: list[str]):
+        self.missing_fields = tuple(missing_fields)
+        super().__init__(
+            f"{self.error_code}:missing_{','.join(self.missing_fields)}:"
+            "请重建研究运行后再创建回测"
+        )
+
+
 class BacktestRunService:
     collection_name = "quant_research_backtests"
     market_data_batch_size = 10_000
@@ -45,6 +58,15 @@ class BacktestRunService:
         research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
         if research_run is None:
             raise KeyError("research_run_not_found")
+        definition = research_run.get("definition")
+        if isinstance(definition, dict):
+            missing_fields = [
+                field
+                for field in ("initial_cash", "corporate_action_mode")
+                if field not in definition
+            ]
+            if missing_fields:
+                raise ResearchRunRebuildRequiredError(missing_fields)
 
         reproducible_fields = (
             "experiment_id",
@@ -256,7 +278,9 @@ class BacktestRunService:
         documents = await self.backtests.find({"backtest_id": {"$in": backtest_ids}}, {"_id": 0}).to_list(None)
         if len(documents) != len(set(backtest_ids)):
             raise KeyError("backtest_not_found")
-        ExperimentService().assert_comparable(documents[0], documents[1])
+        experiment_service = ExperimentService()
+        for document in documents[1:]:
+            experiment_service.assert_comparable(documents[0], document)
         if any(
             item.get("market_data_version") != documents[0].get("market_data_version")
             for item in documents[1:]

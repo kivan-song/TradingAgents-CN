@@ -124,6 +124,15 @@ class ExecutableBacktestsCollection:
         self.task.update(update["$set"])
 
 
+class ComparableBacktestsCollection:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def find(self, query, _projection):
+        assert query == {"backtest_id": {"$in": ["backtest-1", "backtest-2", "backtest-3"]}}
+        return BacktestsCursor(self.rows)
+
+
 def test_create_task_persists_queryable_queued_backtest():
     backtests = BacktestsCollection()
     service = BacktestRunService(
@@ -158,6 +167,40 @@ def test_create_task_persists_queryable_queued_backtest():
     assert backtests.inserted == [task]
 
 
+def test_create_task_rejects_legacy_definition_that_requires_rebuild():
+    """旧定义缺少新账本必需字段时，必须在创建任务前受控拒绝。"""
+    backtests = BacktestsCollection()
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "legacy-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": {
+                        "strategy_id": "strategy-v1",
+                        "top_n": 30,
+                    },
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "^research_run_rebuild_required:missing_initial_cash,corporate_action_mode:"
+            "请重建研究运行后再创建回测$"
+        ),
+    ):
+        asyncio.run(service.create_task("legacy-run"))
+
+    assert backtests.inserted == []
+
+
 def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatch):
     """回测若重建定义、固定持仓数或初始资金时，此测试应失败。"""
     definition = {
@@ -168,8 +211,8 @@ def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatc
         "top_n": 10,
         "initial_cash": 100_000,
         "universe_mode": "transitional",
-        "execution_rules_version": "total_return_v2",
-        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
         "data_version": "data-v1",
     }
     service = BacktestRunService(
@@ -211,6 +254,50 @@ def test_backtest_run_uses_experiment_definition_portfolio_parameters(monkeypatc
     assert captured["targets"] == ("experiment-1", [{"signal_date": "2024-01-31"}], 10)
     assert captured["initial_cash"] == 100_000
     assert result["definition"] == definition
+
+
+@pytest.mark.parametrize(
+    "field, third_value",
+    [
+        ("top_n", 20),
+        ("initial_cash", 200_000),
+        ("corporate_action_mode", "qfq_total_return_chain_v1"),
+    ],
+)
+def test_compare_rejects_non_comparable_third_backtest(field, third_value):
+    """第三项绕过完整实验定义校验时，此回归测试必须失败。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    rows = [
+        {"backtest_id": "backtest-1", "definition": definition, "market_data_version": {"version": "v1"}},
+        {"backtest_id": "backtest-2", "definition": definition, "market_data_version": {"version": "v1"}},
+        {
+            "backtest_id": "backtest-3",
+            "definition": {**definition, field: third_value},
+            "market_data_version": {"version": "v1"},
+        },
+    ]
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": ComparableBacktestsCollection(rows),
+        }
+    )
+
+    with pytest.raises(ValueError, match=f"^experiments_not_comparable:{field}$"):
+        asyncio.run(service.compare(["backtest-1", "backtest-2", "backtest-3"]))
 
 
 def test_create_task_rejects_an_existing_active_task():
