@@ -51,8 +51,8 @@ class ResearchRunRequest(BaseModel):
 
     start_date: date
     end_date: date
-    frequency: RebalanceFrequency = RebalanceFrequency.MONTHLY
-    strategy_version: str = "a_share_quality_value_momentum_v1"
+    frequency: RebalanceFrequency = RebalanceFrequency.WEEKLY
+    strategy_version: str = "a_share_defensive_multifactor_v3"
     top_n: int = Field(default=10, ge=1, le=100)
     initial_cash: float = Field(default=100_000, gt=0)
     research_source: Literal["tushare"] = "tushare"

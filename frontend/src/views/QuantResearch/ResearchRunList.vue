@@ -22,12 +22,13 @@
             <h3>{{ strategy.name }}</h3>
             <p>
               因子与调仓规则固定；持仓数以创建回测参数为准（默认 10 只），初始模拟资金也以创建参数为准。
+              策略信息来自后端注册表；防守型组合最多 {{ strategyPositionLimit }} 只，按周频生成信号并在下一交易日开盘执行。
             </p>
             <el-descriptions :column="1" border>
-              <el-descriptions-item label="质量">ROE、经营现金流 / 净利润</el-descriptions-item>
-              <el-descriptions-item label="估值">PE、PB（越低越好）</el-descriptions-item>
-              <el-descriptions-item label="动量">20 日、60 日收盘</el-descriptions-item>
-              <el-descriptions-item label="调仓">月频 / 周频；信号日收盘后计算，下一交易日成交</el-descriptions-item>
+              <el-descriptions-item label="策略版本">{{ strategy.id }}</el-descriptions-item>
+              <el-descriptions-item label="持仓上限">最多 {{ strategyPositionLimit }} 只</el-descriptions-item>
+              <el-descriptions-item label="调仓">{{ strategy.frequencies.includes('weekly') ? '周频；信号日收盘后计算，下一交易日开盘成交' : '以注册表配置为准' }}</el-descriptions-item>
+              <el-descriptions-item label="权重约束">单只不超过 12%，单行业不超过 30%，剩余资金保留为现金</el-descriptions-item>
             </el-descriptions>
           </template>
         </el-card>
@@ -66,12 +67,11 @@
         </el-form-item>
         <el-form-item label="调仓频率">
           <el-radio-group v-model="runForm.frequency">
-            <el-radio value="monthly">月频</el-radio>
             <el-radio value="weekly">周频</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="目标持仓数">
-          <el-input-number v-model="runForm.top_n" :min="1" :max="100" :precision="0" />
+          <el-input-number v-model="runForm.top_n" :min="1" :max="10" :precision="0" />
         </el-form-item>
         <el-form-item label="初始模拟资金">
           <el-input-number v-model="runForm.initial_cash" :min="1" :precision="0" :step="10000" />
@@ -84,7 +84,7 @@
         </el-form-item>
       </el-form>
       <el-descriptions :column="2" border size="small">
-        <el-descriptions-item label="策略版本">a_share_quality_value_momentum_v1</el-descriptions-item>
+        <el-descriptions-item label="策略版本">{{ strategy?.id || runForm.strategy_version }}</el-descriptions-item>
         <el-descriptions-item label="研究数据源">Tushare（只读）</el-descriptions-item>
       </el-descriptions>
     </el-card>
@@ -110,11 +110,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { quantResearchApi, type QuantResearchDataStatus, type ResearchRunDetail, type ResearchRunRequest, type ResearchRunStatus } from '@/api/quantResearch'
+import { quantResearchApi, type QuantResearchDataStatus, type ResearchRunDetail, type ResearchRunRequest, type ResearchRunStatus, type StrategyDefinition } from '@/api/quantResearch'
 import { buildResearchRunDetailRoute } from '@/utils/quantResearchRoutes'
 
 const router = useRouter()
-const strategy = ref<Record<string, unknown> | null>(null)
+const strategy = ref<StrategyDefinition | null>(null)
 const status = ref<QuantResearchDataStatus | null>(null)
 const runs = ref<ResearchRunDetail[]>([])
 const loadingStrategy = ref(false)
@@ -124,12 +124,14 @@ const submittingRun = ref(false)
 const runForm = ref<ResearchRunRequest>({
   start_date: '',
   end_date: '',
-  frequency: 'monthly',
+  frequency: 'weekly',
+  strategy_version: 'a_share_defensive_multifactor_v3',
   top_n: 10,
   initial_cash: 100_000,
   force_rebuild: false
 })
 
+const strategyPositionLimit = computed(() => strategy.value?.top_n ?? runForm.value.top_n)
 const canCreateRun = computed(() => Boolean(status.value?.ready && runForm.value.start_date && runForm.value.end_date && runForm.value.start_date <= runForm.value.end_date))
 const statusLabel = (value: ResearchRunStatus) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]
 const statusTagType = (value: ResearchRunStatus): 'success' | 'warning' | 'info' | 'danger' => {

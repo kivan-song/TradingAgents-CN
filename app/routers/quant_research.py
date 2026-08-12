@@ -25,12 +25,13 @@ from app.services.quant_research.research_run_service import (
     _MongoResearchRunRepository,
 )
 from app.services.quant_research.research_service import ResearchService
+from app.services.quant_research.strategy_registry import StrategyRegistry
 from app.services.quant_research.sync_task_service import ResearchSyncTaskService
 from app.services.quant_research.historical_financial_sync_service import HistoricalFinancialSyncService
 
 
 router = APIRouter(prefix="/quant-research", tags=["quant-research"])
-_DEFAULT_STRATEGY_VERSION = "a_share_quality_value_momentum_v1"
+_DEFAULT_STRATEGY_VERSION = "a_share_defensive_multifactor_v3"
 _historical_financial_jobs: dict[str, asyncio.Task] = {}
 _research_run_jobs: dict[str, asyncio.Task] = {}
 _backtest_jobs: dict[str, asyncio.Task] = {}
@@ -171,7 +172,7 @@ async def _read_default_preview_snapshot(signal_date: date) -> list[dict[str, An
 
 @router.get("/strategy")
 async def get_strategy(user: dict = Depends(get_current_user)):
-    return ok(ResearchService().get_default_strategy())
+    return ok(StrategyRegistry().get(_DEFAULT_STRATEGY_VERSION))
 
 
 @router.get("/data-status")
@@ -236,7 +237,7 @@ async def preview_candidates(
     return ok(
         {
             "signal_date": request.signal_date.isoformat(),
-            "candidates": candidates[: ResearchService.get_default_strategy()["top_n"]],
+            "candidates": candidates[: StrategyRegistry().get(_DEFAULT_STRATEGY_VERSION)["top_n"]],
         }
     )
 

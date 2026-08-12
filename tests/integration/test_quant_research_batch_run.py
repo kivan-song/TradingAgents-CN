@@ -154,6 +154,7 @@ def test_monthly_run_persists_two_snapshots_and_snapshot_api_is_read_only(monkey
                     "start_date": "2024-01-01",
                     "end_date": "2024-02-29",
                     "frequency": "monthly",
+                    "strategy_version": "a_share_quality_value_momentum_v1",
                 },
             )
             assert created.status_code == 200
@@ -195,5 +196,53 @@ def test_monthly_run_persists_two_snapshots_and_snapshot_api_is_read_only(monkey
             assert all(candidate["universe_mode"] == "transitional" for candidate in candidates)
             assert candidates[0]["snapshot_exclusions"] == {"公告日过晚": 1}
             assert snapshot_service.load_calls == calls_before_read
+
+    asyncio.run(scenario())
+
+
+def test_default_research_run_uses_defensive_weekly_strategy_and_persists_definition(monkeypatch):
+    """创建请求省略策略参数时，默认值与注册表防守型周频策略必须一致。"""
+
+    async def scenario():
+        repository = _MemoryRepository()
+        service = ResearchRunService(
+            calendar_service=_SeededCalendar(),
+            repository=repository,
+            snapshot_service=_SeededSnapshotService(),
+            universe_service=_SeededUniverseService(),
+            scoring_service=_SeededScoringService(),
+            scheduler_service=_NoopScheduler(),
+            run_id_factory=lambda: "防守策略默认运行-001",
+        )
+        application = FastAPI()
+        application.include_router(router, prefix="/api")
+        application.dependency_overrides[get_current_user] = lambda: {"id": "验收用户"}
+        monkeypatch.setattr("app.routers.quant_research.ResearchRunService", lambda: service)
+
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            strategy_response = await client.get("/api/quant-research/strategy")
+            assert strategy_response.status_code == 200
+            assert strategy_response.json()["data"]["id"] == "a_share_defensive_multifactor_v3"
+            assert strategy_response.json()["data"]["top_n"] == 10
+            assert strategy_response.json()["data"]["frequencies"] == ["weekly"]
+
+            created = await client.post(
+                "/api/quant-research/research-runs",
+                json={"start_date": "2024-01-01", "end_date": "2024-02-29"},
+            )
+
+        assert created.status_code == 200
+        payload = created.json()["data"]
+        assert payload["strategy_version"] == "a_share_defensive_multifactor_v3"
+        assert payload["frequency"] == "weekly"
+        persisted = await repository.get_run(payload["run_id"])
+        assert persisted["definition"] == {
+            **persisted["definition"],
+            "strategy_id": "a_share_defensive_multifactor_v3",
+            "frequency": "weekly",
+            "top_n": 10,
+            "initial_cash": 100_000,
+        }
 
     asyncio.run(scenario())
