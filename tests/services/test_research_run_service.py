@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from bson import BSON
+import pytest
 
 from app.models.quant_research import ResearchRunRequest, ResearchRunStatus
 from app.services.quant_research.research_calendar_service import RebalancePlan
@@ -173,6 +174,8 @@ class FakeSnapshotService:
                     "code": "600000",
                     "name": "浦发银行",
                     "list_date": "1999-11-10",
+                    "industry": "银行",
+                    "volatility_60d": 0.12,
                     "suspended": False,
                 }
             ],
@@ -195,6 +198,8 @@ class FakeScoringService:
                 "quality_score": 80.0,
                 "value_score": 70.0,
                 "momentum_score": 60.0,
+                "robust_trend_score": 60.0,
+                "low_volatility_score": 90.0,
                 "composite_score": 70.0,
             }
             for security in securities
@@ -404,6 +409,39 @@ def test_default_mongo_repository_round_trips_snapshot_date_contract():
     asyncio.run(scenario())
 
 
+def test_default_mongo_repository_requires_v3_snapshot_construction_fields():
+    async def scenario():
+        repository = _MongoResearchRunRepository(BsonCheckingDatabase())
+        snapshot = {
+            "experiment_id": "experiment-v3",
+            "strategy_version": "a_share_defensive_multifactor_v3",
+            "data_version": "data-v3",
+            "research_source": "tushare",
+            "signal_trade_date": date(2024, 1, 31),
+            "planned_execution_date": date(2024, 2, 1),
+            "symbol": "600000",
+            "universe_mode": "transitional",
+            "rank": 1,
+            "industry": "银行",
+            "factor_scores": {
+                "quality_score": 80.0,
+                "robust_trend_score": 60.0,
+                "low_volatility_score": 90.0,
+                "value_score": 70.0,
+                "volatility_60d": 0.12,
+                "composite_score": 70.0,
+            },
+        }
+
+        await repository.insert_experiment_snapshots([snapshot])
+        with pytest.raises(ValueError, match="factor_scores.composite_score"):
+            await repository.insert_experiment_snapshots(
+                [{**snapshot, "symbol": "600001", "factor_scores": {}}]
+            )
+
+    asyncio.run(scenario())
+
+
 def test_execute_writes_a_checkpoint_after_each_signal_date():
     """若某个成功信号日不写检查点、心跳或全量快照，此测试应失败。"""
 
@@ -434,6 +472,35 @@ def test_execute_writes_a_checkpoint_after_each_signal_date():
         assert "calculating_factors" in stages
         assert "writing_snapshots" in stages
         assert all(snapshot["rank"] == 1 for snapshot in repository.snapshots)
+
+    asyncio.run(scenario())
+
+
+def test_execute_persists_v3_portfolio_construction_snapshot_fields():
+    async def scenario():
+        service, repository, _, _ = make_service()
+        request = ResearchRunRequest(
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 2, 29),
+            frequency="weekly",
+            strategy_version="a_share_defensive_multifactor_v3",
+            top_n=10,
+            initial_cash=100_000,
+        )
+        run = await service.submit(request)
+
+        await service.execute(run.run_id)
+
+        snapshot = repository.snapshots[0]
+        assert snapshot["industry"] == "银行"
+        assert snapshot["factor_scores"]["volatility_60d"] == 0.12
+        assert snapshot["factor_scores"]["composite_score"] == 70.0
+        assert snapshot["factor_scores"]["quality_score"] == 80.0
+        assert snapshot["factor_scores"]["robust_trend_score"] == 60.0
+        assert snapshot["factor_scores"]["low_volatility_score"] == 90.0
+        assert snapshot["factor_scores"]["value_score"] == 70.0
+        assert "volatility_60d" not in snapshot
+        assert "composite_score" not in snapshot
 
     asyncio.run(scenario())
 

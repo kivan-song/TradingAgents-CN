@@ -2,7 +2,7 @@ import asyncio
 from datetime import date, timedelta
 from math import sqrt
 from statistics import mean
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 
 class DataSnapshotService:
@@ -104,7 +104,18 @@ class DataSnapshotService:
             database = get_mongo_db()
 
         basics = await database["stock_basic_info"].find(
-            {}, {"code": 1, "symbol": 1, "name": 1, "list_date": 1, "_id": 0}
+            {},
+            {
+                "code": 1,
+                "symbol": 1,
+                "name": 1,
+                "list_date": 1,
+                "industry": 1,
+                "industry_as_of_date": 1,
+                "industry_updated_at": 1,
+                "updated_at": 1,
+                "_id": 0,
+            },
         ).to_list(None)
         lookback_start = (signal_date - timedelta(days=180)).isoformat()
         quote_history = await database["stock_daily_quotes"].find(
@@ -277,6 +288,7 @@ class DataSnapshotService:
                     "code": code,
                     "name": basic.get("name", ""),
                     "list_date": str(basic.get("list_date", "")),
+                    "industry": self._industry_as_of(basic, signal_date),
                     "suspended": bool(latest_quote.get("suspended", False)),
                     "close": close,
                     "pe": pe,
@@ -320,6 +332,32 @@ class DataSnapshotService:
         if len(date_text) == 8 and date_text.isdigit():
             return date(int(date_text[:4]), int(date_text[4:6]), int(date_text[6:]))
         return date.fromisoformat(date_text[:10])
+
+    @classmethod
+    def _industry_as_of(cls, basic: Mapping[str, Any], signal_date: date) -> str:
+        """只使用信号日已可知的行业信息，缺失或未来信息统一记为未知。"""
+
+        industry = str(basic.get("industry") or "").strip()
+        if not industry:
+            return "未知"
+        as_of = next(
+            (
+                basic.get(field)
+                for field in (
+                    "industry_as_of_date",
+                    "industry_updated_at",
+                    "updated_at",
+                )
+                if basic.get(field) is not None
+            ),
+            None,
+        )
+        if as_of is None:
+            return industry
+        try:
+            return industry if cls._parse_date(as_of) <= signal_date else "未知"
+        except (TypeError, ValueError):
+            return "未知"
 
     @staticmethod
     def _as_float(value: Any) -> float | None:

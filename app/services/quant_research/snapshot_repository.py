@@ -146,3 +146,24 @@ class SnapshotRepository:
         missing = sorted(field for field in required if field not in document)
         if missing:
             raise ValueError(f"snapshot fields are required: {', '.join(missing)}")
+        if document.get("strategy_version") == "a_share_defensive_multifactor_v3":
+            required_factor_scores = {
+                "quality_score",
+                "robust_trend_score",
+                "low_volatility_score",
+                "value_score",
+                "volatility_60d",
+                "composite_score",
+            }
+            factor_scores = document.get("factor_scores")
+            missing_factor_scores = sorted(
+                required_factor_scores - set(factor_scores or {})
+            )
+            if not document.get("industry") or missing_factor_scores:
+                missing_fields = (["industry"] if not document.get("industry") else []) + [
+                    f"factor_scores.{field}" for field in missing_factor_scores
+                ]
+                raise ValueError(
+                    "defensive snapshot fields are required: "
+                    + ", ".join(missing_fields)
+                )

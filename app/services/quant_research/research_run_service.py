@@ -484,6 +484,10 @@ class ResearchRunService:
                 for key, value in security.items()
                 if key.endswith("_score") and isinstance(value, (int, float))
             }
+            for key in ("volatility_60d", "composite_score"):
+                value = security.get(key)
+                if isinstance(value, (int, float)):
+                    factor_scores[key] = float(value)
             snapshots.append(
                 {
                     "run_id": run["run_id"],
@@ -496,6 +500,7 @@ class ResearchRunService:
                     "planned_execution_date": _as_date(plan["execution_date"]),
                     "symbol": str(security.get("symbol") or security.get("code")),
                     "rank": int(security.get("rank", rank)),
+                    "industry": str(security.get("industry") or "未知"),
                     "factor_scores": factor_scores,
                     "universe_mode": security.get(
                         "universe_mode", run.get("universe_mode", "transitional")
