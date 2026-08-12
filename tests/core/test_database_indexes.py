@@ -62,3 +62,21 @@ def test_database_indexes_supports_querying_backtest_tasks_by_research_run():
             "partialFilterExpression": {"status": {"$in": ["queued", "running"]}},
         },
     ) in backtests.indexes
+
+
+def test_database_indexes_creates_unique_benchmark_index_quote_key():
+    benchmark_quotes = FakeCollection()
+    database = {
+        "stock_basic_info": FakeCollection(),
+        "market_quotes": FakeCollection(),
+        "stock_daily_quotes": FakeCollection(),
+        "stock_financial_data": FakeCollection(),
+        "quant_research_runs": FakeCollection(),
+        "quant_research_factor_snapshots": FakeCollection(),
+        "quant_research_backtests": FakeCollection(),
+        "quant_research_benchmark_quotes": benchmark_quotes,
+    }
+
+    asyncio.run(create_database_indexes(database))
+
+    assert ([('index_code', 1), ('trade_date', 1)], {'unique': True}) in benchmark_quotes.indexes

@@ -416,6 +416,11 @@ async def create_database_indexes(db):
 
         # market_quotes 的索引
         market_quotes = db["market_quotes"]
+        benchmark_quotes = db["quant_research_benchmark_quotes"]
+        await benchmark_quotes.create_index(
+            [("index_code", 1), ("trade_date", 1)], unique=True
+        )
+
         await market_quotes.create_index([("code", 1)], unique=True)
         await market_quotes.create_index([("pct_chg", -1)])
         await market_quotes.create_index([("amount", -1)])
