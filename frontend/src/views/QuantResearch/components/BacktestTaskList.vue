@@ -2,7 +2,7 @@
   <section class="backtest-task-list">
     <div class="backtest-task-list__header">
       <div>
-        <h3>回测任务 <span v-if="refreshing" class="backtest-task-list__refreshing">正在更新</span></h3>
+        <h3>回测任务 <span v-if="refreshing" data-testid="backtest-refreshing" class="backtest-task-list__refreshing">正在更新</span></h3>
         <p>回测在后台执行，可安全离开当前页面；返回后会自动恢复进度。</p>
       </div>
       <el-button :loading="loading" @click="emit('refresh')">刷新任务</el-button>

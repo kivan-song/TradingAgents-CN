@@ -6,7 +6,7 @@
         <h1>研究运行详情</h1>
         <p v-if="currentRun">{{ currentRun.start_date }} 至 {{ currentRun.end_date }} · {{ currentRun.frequency === 'monthly' ? '月频' : '周频' }}</p>
       </div>
-      <el-button :loading="loadingRun" @click="loadRun">刷新</el-button>
+      <el-button :loading="loadingRun" @click="() => { void loadRun() }">刷新</el-button>
     </div>
 
     <el-result v-if="loadError" icon="error" title="无法打开研究运行" :sub-title="loadError">
@@ -116,6 +116,9 @@ let backtestPollingScheduler: BacktestPollingScheduler | undefined
 let loadingBacktestResultId: string | undefined
 let backtestRequestGeneration = 0
 let isBacktestViewMounted = false
+let backtestListRequestGeneration: number | undefined
+let backtestResultRequestGeneration = 0
+let createBacktestRequestGeneration = 0
 const automaticallyOpenedBacktestIds = new Set<string>()
 
 const activeStatuses: ResearchRunStatus[] = ['queued', 'running']
@@ -149,7 +152,7 @@ const factorLabel = (value: string | number) => ({ quality_score: '质量', valu
 const formatTime = (value: string | null | undefined) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 const goBack = () => router.push({ name: 'QuantResearchHome' })
 const stopPolling = () => { if (pollingTimer) { clearInterval(pollingTimer); pollingTimer = undefined } }
-const startPolling = () => { stopPolling(); if (currentRun.value && activeStatuses.includes(currentRun.value.status)) pollingTimer = setInterval(loadRun, 3000) }
+const startPolling = () => { stopPolling(); if (currentRun.value && activeStatuses.includes(currentRun.value.status)) pollingTimer = setInterval(() => { void loadRun(false) }, 3000) }
 const stopBacktestPolling = () => {
   backtestPollingScheduler?.stop()
   backtestPollingScheduler = undefined
@@ -183,9 +186,10 @@ const applyBacktestRecoveryState = () => {
   }
 }
 const loadBacktests = async (mode: 'initial' | 'manual' | 'polling') => {
-  if (!props.runId) return
+  if (!props.runId || backtestListRequestGeneration !== undefined) return
   const requestRunId = props.runId
   const requestGeneration = backtestRequestGeneration
+  backtestListRequestGeneration = requestGeneration
   const isCurrentRequest = () =>
     isBacktestViewMounted &&
     requestGeneration === backtestRequestGeneration &&
@@ -201,9 +205,11 @@ const loadBacktests = async (mode: 'initial' | 'manual' | 'polling') => {
     if (!isCurrentRequest()) return
     ElMessage.error('回测任务列表加载失败，请稍后刷新重试。')
   } finally {
-    if (!isCurrentRequest()) return
-    if (mode === 'polling') refreshingBacktests.value = false
-    else loadingBacktests.value = false
+    if (requestGeneration === backtestRequestGeneration && props.runId === requestRunId) {
+      if (mode === 'polling') refreshingBacktests.value = false
+      else loadingBacktests.value = false
+    }
+    if (backtestListRequestGeneration === requestGeneration) backtestListRequestGeneration = undefined
   }
 }
 const upsertBacktestTask = (task: BacktestRunDetail) => {
@@ -219,14 +225,14 @@ const refreshSnapshotDates = async () => {
   snapshotDates.value = response.data.signal_dates
   if (!snapshotDates.value.includes(signalDate.value)) { signalDate.value = ''; snapshotResult.value = null }
 }
-const loadRun = async () => {
+const loadRun = async (refreshBacktests = true) => {
   if (!props.runId) { loadError.value = '未提供有效的研究运行 ID。'; return }
   loadingRun.value = true
   loadError.value = ''
   try {
     currentRun.value = (await quantResearchApi.getResearchRun(props.runId)).data
     await refreshSnapshotDates()
-    void loadBacktests('initial')
+    if (refreshBacktests) void loadBacktests('initial')
     startPolling()
   } catch (_error) {
     currentRun.value = null
@@ -250,12 +256,16 @@ const cancelRun = async () => {
 }
 const createBacktest = async () => {
   if (!currentRun.value || backtestCreateDisabled.value) return
+  const requestRunId = currentRun.value.run_id
+  const requestGeneration = ++createBacktestRequestGeneration
   creatingBacktest.value = true
   try {
-    const task = (await quantResearchApi.createBacktest(currentRun.value.run_id)).data
+    const task = (await quantResearchApi.createBacktest(requestRunId)).data
+    if (!isBacktestViewMounted || requestGeneration !== createBacktestRequestGeneration || props.runId !== requestRunId) return
     upsertBacktestTask(task)
     ElMessage.success('回测任务已创建，正在后台执行。')
   } catch (error) {
+    if (!isBacktestViewMounted || requestGeneration !== createBacktestRequestGeneration || props.runId !== requestRunId) return
     await loadBacktests('manual')
     if (activeBacktestId.value) {
       ElMessage.success('已恢复正在执行的任务。')
@@ -268,7 +278,9 @@ const createBacktest = async () => {
         ElMessage.error('创建回测任务失败，请刷新任务列表后重试。')
       }
     }
-  } finally { creatingBacktest.value = false }
+  } finally {
+    if (requestGeneration === createBacktestRequestGeneration) creatingBacktest.value = false
+  }
 }
 const openBacktestResult = async (
   backtestId: string,
@@ -282,13 +294,15 @@ const openBacktestResult = async (
   resultDrawerVisible.value = true
   loadingBacktestResult.value = true
   loadingBacktestResultId = backtestId
+  const resultRequestGeneration = ++backtestResultRequestGeneration
   const requestRunId = props.runId
   const requestGeneration = backtestRequestGeneration
   const isCurrentRequest = () =>
     isBacktestViewMounted &&
     requestGeneration === backtestRequestGeneration &&
     props.runId === requestRunId &&
-    loadingBacktestResultId === backtestId
+    loadingBacktestResultId === backtestId &&
+    resultRequestGeneration === backtestResultRequestGeneration
   try {
     const result = (await quantResearchApi.getBacktest(backtestId)).data
     if (!isCurrentRequest()) return
@@ -313,7 +327,13 @@ const loadSnapshots = async () => {
 
 watch(() => props.runId, () => {
   backtestRequestGeneration += 1
+  createBacktestRequestGeneration += 1
+  backtestResultRequestGeneration += 1
   stopBacktestPolling()
+  backtestListRequestGeneration = undefined
+  loadingBacktests.value = false
+  refreshingBacktests.value = false
+  creatingBacktest.value = false
   backtestTasks.value = []
   activeBacktestId.value = undefined
   resultBacktestId.value = undefined
@@ -331,6 +351,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   isBacktestViewMounted = false
   backtestRequestGeneration += 1
+  createBacktestRequestGeneration += 1
+  backtestResultRequestGeneration += 1
+  backtestListRequestGeneration = undefined
   stopPolling()
   stopBacktestPolling()
 })
