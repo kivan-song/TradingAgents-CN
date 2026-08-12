@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 import logging
+import math
 from typing import Any
 from uuid import uuid4
 
@@ -174,6 +175,7 @@ class BacktestRunService:
                 "positions",
                 "market_data_version",
                 "warning",
+                "corporate_action_adjustments",
                 "corporate_action_mode",
                 "execution_rules_version",
             )
@@ -287,7 +289,7 @@ class BacktestRunService:
             "market_data_version": data_version,
             "corporate_action_mode": corporate_action_mode,
             "warning": (
-                "采用前复权总收益链路"
+                "公司行动按前复权总收益链计量，不提供逐笔分红流水。"
                 if corporate_action_mode == "qfq_total_return_chain_v1"
                 else "不含公司行动调整"
             ),
@@ -353,8 +355,11 @@ class BacktestRunService:
             prices.setdefault(trade_date, {})[code] = row
             if require_qfq_close:
                 try:
-                    has_missing_qfq_close |= float(row.get("qfq_close")) <= 0
-                except (TypeError, ValueError):
+                    qfq_close = float(row.get("qfq_close"))
+                    has_missing_qfq_close |= (
+                        not math.isfinite(qfq_close) or qfq_close <= 0
+                    )
+                except (TypeError, ValueError, OverflowError):
                     has_missing_qfq_close = True
             if updated_at:
                 latest_updated = max(latest_updated, str(updated_at))

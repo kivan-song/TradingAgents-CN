@@ -437,6 +437,7 @@ def test_total_return_backtest_persists_definition_versions_in_result(monkeypatc
     assert result["backtest_id"] == "experiment-1:total_return_v2"
     assert result["corporate_action_mode"] == "qfq_total_return_chain_v1"
     assert result["execution_rules_version"] == "total_return_v2"
+    assert result["warning"] == "公司行动按前复权总收益链计量，不提供逐笔分红流水。"
 
 
 def test_legacy_raw_backtest_runs_without_qfq_close(monkeypatch):
@@ -531,6 +532,39 @@ def test_load_market_data_rejects_missing_qfq_close_when_total_return_is_require
             "code": "600000.SH",
             "raw_open": 10,
             "raw_close": 10.5,
+            "updated_at": "2024-02-01T00:00:00+00:00",
+        }]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": QuotesCollection(cursor),
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    days, prices, version = asyncio.run(
+        service._load_market_data(date(2024, 1, 1), date(2024, 1, 31), True)
+    )
+
+    assert days == []
+    assert prices == {}
+    assert version["reason"] == "missing_qfq_close"
+
+
+@pytest.mark.parametrize("qfq_close", [float("nan"), float("inf"), float("-inf")])
+def test_load_market_data_rejects_non_finite_qfq_close_when_total_return_is_required(
+    qfq_close,
+):
+    """非有限前复权收盘价不得被当作总收益链的有效行情。"""
+    cursor = CursorThatRequiresBatchIteration(
+        [{
+            "trade_date": "2024-01-02",
+            "code": "600000.SH",
+            "raw_open": 10,
+            "raw_close": 10.5,
+            "qfq_close": qfq_close,
             "updated_at": "2024-02-01T00:00:00+00:00",
         }]
     )
@@ -701,6 +735,9 @@ def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypat
             "positions": {},
             "market_data_version": {"status": "verified"},
             "warning": "不含公司行动调整",
+            "corporate_action_adjustments": [
+                {"code": "600000", "adjustment": 12.34}
+            ],
         }
 
     monkeypatch.setattr(service, "_run_unlocked", completed_backtest)
@@ -718,6 +755,9 @@ def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypat
     assert backtests.updates[-1]["$set"]["stage"] == "completed"
     assert backtests.updates[-1]["$set"]["progress_percent"] == 100
     assert backtests.updates[-1]["$set"]["metrics"]["fill_count"] == 2
+    assert backtests.updates[-1]["$set"]["corporate_action_adjustments"] == [
+        {"code": "600000", "adjustment": 12.34}
+    ]
     assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
     assert backtests.task["backtest_id"] == "backtest-1"
 

@@ -270,14 +270,19 @@ def test_backtest_sell_cost_reduces_equity_without_being_added_to_corporate_acti
     assert cost_result["equity_curve"][-1]["corporate_action_adjustment"] == 0.0
 
 
-def test_backtest_rejects_held_stock_without_valid_qfq_close():
+@pytest.mark.parametrize("qfq_close", [None, float("nan"), float("inf"), float("-inf"), 0, -1])
+def test_backtest_rejects_held_stock_without_valid_qfq_close(qfq_close):
     with pytest.raises(ValueError, match="missing_or_invalid_qfq_close:000001"):
         BacktestService().run(
             trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
             rebalance_targets={date(2024, 1, 2): ["000001"]},
             prices_by_date={
                 date(2024, 1, 3): {
-                    "000001": {"raw_open": 10.0, "raw_close": 10.0}
+                    "000001": {
+                        "raw_open": 10.0,
+                        "raw_close": 10.0,
+                        "qfq_close": qfq_close,
+                    }
                 }
             },
             initial_cash=10_000.0,

@@ -1,5 +1,5 @@
 from datetime import date
-from math import sqrt
+from math import isfinite, sqrt
 from statistics import pstdev
 from typing import Iterable
 
@@ -367,9 +367,9 @@ class BacktestService:
     def _required_qfq_close(daily_prices: dict[str, dict], code: str) -> float:
         try:
             qfq_close = float(daily_prices.get(code, {}).get("qfq_close"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             qfq_close = 0.0
-        if qfq_close <= 0:
+        if not isfinite(qfq_close) or qfq_close <= 0:
             raise ValueError(f"missing_or_invalid_qfq_close:{code}")
         return qfq_close
 
