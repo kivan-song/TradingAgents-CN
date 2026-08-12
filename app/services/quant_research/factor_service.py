@@ -1,4 +1,4 @@
-from math import ceil
+from math import ceil, isfinite
 from statistics import mean
 from typing import Any, Iterable
 
@@ -26,6 +26,7 @@ class FactorService:
                     "value_score": 0.15,
                 },
                 include_rank=True,
+                defensive=True,
             )
         if strategy_id != "a_share_quality_value_momentum_v1":
             raise ValueError(f"unsupported_strategy:{strategy_id}")
@@ -66,15 +67,45 @@ class FactorService:
         securities: Iterable[dict[str, Any]],
         factor_weights: dict[str, float] | None = None,
         include_rank: bool = False,
+        defensive: bool = False,
     ) -> list[dict[str, Any]]:
         required = ("roe", "operating_cashflow_to_net_income", "pe", "pb", "robust_trend_return", "volatility_60d", "return_10d", "ma20_deviation")
-        scored = [dict(security) for security in securities if all(security.get(field) is not None for field in required) and security.get("pe", 0) > 0 and security.get("pb", 0) > 0]
+        scored = [
+            dict(security)
+            for security in securities
+            if all(security.get(field) is not None for field in required)
+            and security.get("pe", 0) > 0
+            and security.get("pb", 0) > 0
+            and (
+                not defensive
+                or (
+                    all(isfinite(security[field]) for field in required)
+                    and security["volatility_60d"] > 0
+                )
+            )
+        ]
         if not scored:
             return []
         heat_count = max(1, ceil(len(scored) * 0.05))
-        hot_codes = set()
-        for field in ("return_10d", "ma20_deviation"):
-            hot_codes.update(item["code"] for item in sorted(scored, key=lambda item: item[field], reverse=True)[:heat_count])
+        if defensive:
+            heat_ranks: dict[str, list[int]] = {item["code"]: [] for item in scored}
+            for field in ("return_10d", "ma20_deviation"):
+                for index, item in enumerate(
+                    sorted(scored, key=lambda item: (-item[field], item["code"])),
+                    start=1,
+                ):
+                    heat_ranks[item["code"]].append(index)
+            hot_codes = {
+                item["code"]
+                for item in sorted(
+                    scored,
+                    key=lambda item: (mean(heat_ranks[item["code"]]), item["code"]),
+                )[:heat_count]
+            }
+        else:
+            hot_codes = set()
+            for field in ("return_10d", "ma20_deviation"):
+                hot_codes.update(item["code"] for item in sorted(scored, key=lambda item: item[field], reverse=True)[:heat_count])
         scored = [{**security, "short_term_heat_excluded": False} for security in scored if security["code"] not in hot_codes]
         if not scored:
             return []
