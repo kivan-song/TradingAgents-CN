@@ -16,6 +16,17 @@ class FactorService:
             ]
         if strategy_id == "a_share_quality_value_robust_trend_v2":
             return self._score_robust_trend(securities)
+        if strategy_id == "a_share_defensive_multifactor_v3":
+            return self._score_robust_trend(
+                securities,
+                factor_weights={
+                    "quality_score": 0.30,
+                    "robust_trend_score": 0.30,
+                    "low_volatility_score": 0.25,
+                    "value_score": 0.15,
+                },
+                include_rank=True,
+            )
         if strategy_id != "a_share_quality_value_momentum_v1":
             raise ValueError(f"unsupported_strategy:{strategy_id}")
         scored = [
@@ -50,7 +61,12 @@ class FactorService:
 
         return sorted(scored, key=lambda security: security["composite_score"], reverse=True)
 
-    def _score_robust_trend(self, securities: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _score_robust_trend(
+        self,
+        securities: Iterable[dict[str, Any]],
+        factor_weights: dict[str, float] | None = None,
+        include_rank: bool = False,
+    ) -> list[dict[str, Any]]:
         required = ("roe", "operating_cashflow_to_net_income", "pe", "pb", "robust_trend_return", "volatility_60d", "return_10d", "ma20_deviation")
         scored = [dict(security) for security in securities if all(security.get(field) is not None for field in required) and security.get("pe", 0) > 0 and security.get("pb", 0) > 0]
         if not scored:
@@ -69,8 +85,18 @@ class FactorService:
             security["value_score"] = mean((security["pe_score"], security["pb_score"]))
             security["robust_trend_score"] = security["robust_trend_return_score"]
             security["low_volatility_score"] = security["volatility_60d_score"]
-            security["composite_score"] = security["quality_score"] * 0.35 + security["value_score"] * 0.30 + security["robust_trend_score"] * 0.20 + security["low_volatility_score"] * 0.15
-        return sorted(scored, key=lambda security: security["composite_score"], reverse=True)
+            if factor_weights is None:
+                security["composite_score"] = security["quality_score"] * 0.35 + security["value_score"] * 0.30 + security["robust_trend_score"] * 0.20 + security["low_volatility_score"] * 0.15
+            else:
+                security["composite_score"] = sum(
+                    security[field] * weight
+                    for field, weight in factor_weights.items()
+                )
+        ranked = sorted(scored, key=lambda security: security["composite_score"], reverse=True)
+        if include_rank:
+            for rank, security in enumerate(ranked, start=1):
+                security["rank"] = rank
+        return ranked
 
     @staticmethod
     def _add_percentile_score(
