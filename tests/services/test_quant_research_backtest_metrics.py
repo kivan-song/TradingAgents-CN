@@ -56,3 +56,30 @@ def test_metrics_keep_all_floats_finite_for_short_or_non_positive_equity_curves(
     assert metrics["turnover"] == 0.0
     assert metrics["transaction_cost"] == 0.0
     assert all(isfinite(value) for value in metrics.values() if isinstance(value, float))
+
+
+def test_metrics_report_finite_daily_risk_diagnostics():
+    metrics = build_backtest_metrics(
+        initial_cash=100.0,
+        equity_curve=[
+            {"trade_date": date(2024, 1, 2), "equity": 100.0, "cash": 40.0, "position_value": 60.0, "exposure": 0.6},
+            {"trade_date": date(2024, 1, 3), "equity": 99.0, "cash": 70.0, "position_value": 29.0, "exposure": 0.3},
+        ],
+        fills=[],
+        risk_decisions=[
+            {"trade_date": date(2024, 1, 2), "exposure": 0.6},
+            {"trade_date": date(2024, 1, 3), "exposure": 0.3},
+        ],
+        blocked_risk_exits=[
+            {"code": "000001", "reason": "missing_or_invalid_raw_open", "unfilled_notional": 60.0}
+        ],
+        rejections=[{"code": "000001", "reason": "insufficient_position"}],
+    )
+
+    assert metrics["average_stock_exposure"] == pytest.approx((0.6 + 29 / 99) / 2)
+    assert metrics["average_cash_ratio"] == pytest.approx((0.4 + 70 / 99) / 2)
+    assert metrics["exposure_days"] == {"0.0": 0, "0.3": 1, "0.6": 1, "1.0": 0}
+    assert metrics["blocked_risk_exit_count"] == 1
+    assert metrics["blocked_risk_exit_reasons"] == {"missing_or_invalid_raw_open": 1}
+    assert metrics["rejection_reasons"] == {"insufficient_position": 1}
+    assert all(isfinite(value) for value in metrics.values() if isinstance(value, float))

@@ -4,6 +4,141 @@ import pytest
 
 from app.models.quant_research import RebalanceFrequency
 from app.services.quant_research.backtest_service import BacktestService
+from app.services.quant_research.risk_engine import RiskDecision
+import app.services.quant_research.backtest_service as backtest_module
+
+
+def _benchmark_history_until(end_day: date, final_close: float) -> dict[date, dict]:
+    """构造仅使用信号日及以前数据的 120 日沪深 300 历史。"""
+    history = {
+        date(2023, 1, 1).fromordinal(date(2023, 1, 1).toordinal() + offset): {
+            "close": 100.0
+        }
+        for offset in range(119)
+    }
+    history[end_day] = {"close": final_close}
+    return history
+
+
+def test_daily_risk_signal_reduces_position_at_next_open_without_stock_rotation():
+    service = BacktestService()
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date[date(2024, 1, 3)] = {"close": 90.0}
+    benchmark_by_date[date(2024, 1, 4)] = {"close": 90.0}
+    stock_prices = {
+        session: {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}}
+        for session in sessions
+    }
+
+    result = service.run(
+        trading_days=sessions,
+        rebalance_targets={date(2024, 1, 1): {"000001": 1.0}},
+        prices_by_date=stock_prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    risk_fills = [fill for fill in result["fills"] if fill.get("reason") == "risk_reduction"]
+    assert risk_fills[0]["execution_date"] == date(2024, 1, 3)
+    assert risk_fills[0]["code"] == "000001"
+    assert all(fill["code"] == "000001" for fill in risk_fills)
+    assert result["positions"] == {}
+    assert result["risk_decisions"][-2]["exposure"] == 0.0
+    assert result["exposure_curve"][-1]["exposure"] == 0.0
+
+
+def test_daily_risk_exit_records_blocked_open_and_prevents_guard_recovery():
+    service = BacktestService()
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date[date(2024, 1, 3)] = {"close": 90.0}
+    benchmark_by_date[date(2024, 1, 4)] = {"close": 110.0}
+    stock_prices = {
+        date(2024, 1, 2): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 3): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 4): {"000001": {"raw_close": 10.0, "qfq_close": 10.0}},
+    }
+
+    result = service.run(
+        trading_days=sessions,
+        rebalance_targets={date(2024, 1, 1): {"000001": 1.0}},
+        prices_by_date=stock_prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    assert result["blocked_risk_exits"] == [
+        {
+            "code": "000001",
+            "trade_date": date(2024, 1, 4),
+            "reason": "missing_or_invalid_raw_open",
+            "unfilled_notional": 30_000.0,
+        }
+    ]
+    assert result["risk_decisions"][-1]["drawdown"]["reason"] != "drawdown_recovery"
+
+
+def test_blocked_risk_exit_retries_reduction_before_any_recovery(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "volatility_exposure",
+        lambda *_args, **_kwargs: RiskDecision(1.0, "volatility_target"),
+    )
+    monkeypatch.setattr(
+        backtest_module,
+        "market_exposure",
+        lambda closes: RiskDecision(0.0 if len(closes) == 121 else 1.0, "market_risk_off" if len(closes) == 121 else "market_normal"),
+    )
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date.update(
+        {
+            date(2024, 1, 3): {"close": 90.0},
+            date(2024, 1, 4): {"close": 110.0},
+            date(2024, 1, 5): {"close": 110.0},
+        }
+    )
+    prices = {
+        session: {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}}
+        for session in sessions
+    }
+    prices[date(2024, 1, 4)] = {"000001": {"raw_close": 10.0, "qfq_close": 10.0}}
+
+    result = BacktestService().run(
+        sessions,
+        {date(2024, 1, 1): {"000001": 1.0}},
+        prices,
+        100_000.0,
+        {"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    assert result["positions"] == {}
+    assert [fill["reason"] for fill in result["fills"] if fill["execution_date"] == date(2024, 1, 5)] == ["risk_reduction"]
+
+
+def test_disabled_risk_configuration_keeps_legacy_result_shape():
+    arguments = {
+        "trading_days": [date(2024, 1, 2), date(2024, 1, 3)],
+        "rebalance_targets": {date(2024, 1, 1): ["000001"]},
+        "prices_by_date": {date(2024, 1, 2): {}, date(2024, 1, 3): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}}},
+        "initial_cash": 10_000.0,
+        "cost_rules": {"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+    }
+
+    baseline = BacktestService().run(**arguments)
+    assert baseline == BacktestService().run(
+        **arguments,
+        benchmark_by_date={date(2024, 1, 3): {"close": 100.0}},
+        risk_config={"enabled": False},
+    )
+    assert "average_stock_exposure" not in baseline["metrics"]
 
 
 def test_backtest_uses_next_trading_day_and_rounds_buy_orders_to_lots():

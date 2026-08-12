@@ -617,6 +617,125 @@ def test_total_return_backtest_persists_definition_versions_in_result(monkeypatc
     assert result["warning"] == "公司行动按前复权总收益链计量，不提供逐笔分红流水。"
 
 
+def test_risk_enabled_total_return_backtest_loads_verified_benchmark_and_persists_version(monkeypatch):
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "total_return_v2",
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "data_version": "data-v1",
+        "risk_config": {"enabled": True, "target_volatility": 0.08},
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "risk-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-01"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+    captured = {}
+
+    async def load_targets(_experiment_id, _plans, _top_n):
+        return {date(2024, 1, 1): ["000001"]}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is True
+        return [date(2024, 1, 2)], {date(2024, 1, 2): {}}, {"status": "verified"}
+
+    class FakeBenchmarkIndexService:
+        def __init__(self, _database):
+            pass
+
+        async def load_verified(self, start_date, end_date, index_code="000300.SH"):
+            captured["benchmark_request"] = (start_date, end_date, index_code)
+            return [{"trade_date": "2024-01-02", "close": 3500.0, "index_code": index_code}]
+
+    class CapturingBacktestService:
+        def run(self, *_args, **kwargs):
+            captured["benchmark_by_date"] = kwargs["benchmark_by_date"]
+            captured["risk_config"] = kwargs["risk_config"]
+            return {"metrics": {}}
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BenchmarkIndexService", FakeBenchmarkIndexService)
+    monkeypatch.setattr(backtest_run_module, "BacktestService", CapturingBacktestService)
+
+    result = asyncio.run(service._run_unlocked("risk-run"))
+
+    assert captured["benchmark_request"] == (date(2024, 1, 2), date(2024, 1, 2), "000300.SH")
+    assert captured["benchmark_by_date"] == {date(2024, 1, 2): {"close": 3500.0}}
+    assert captured["risk_config"] == definition["risk_config"]
+    assert result["benchmark_version"]["record_count"] == 1
+    assert result["definition"]["benchmark_version"] == result["benchmark_version"]
+
+
+def test_risk_enabled_total_return_backtest_rejects_incomplete_benchmark(monkeypatch):
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "total_return_v2",
+        "corporate_action_mode": "qfq_total_return_chain_v1",
+        "data_version": "data-v1",
+        "risk_config": {"enabled": True},
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "risk-run-incomplete",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [{"signal_date": "2024-01-01"}],
+                }
+            ),
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def load_targets(_experiment_id, _plans, _top_n):
+        return {date(2024, 1, 1): ["000001"]}
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        return [date(2024, 1, 2)], {date(2024, 1, 2): {}}, {"status": "verified"}
+
+    class FakeBenchmarkIndexService:
+        def __init__(self, _database):
+            pass
+
+        async def load_verified(self, *_args, **_kwargs):
+            raise ValueError("benchmark_data_incomplete:000300.SH")
+
+    monkeypatch.setattr(service, "_load_targets", load_targets)
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BenchmarkIndexService", FakeBenchmarkIndexService)
+
+    with pytest.raises(ValueError, match="^benchmark_data_incomplete:000300.SH$"):
+        asyncio.run(service._run_unlocked("risk-run-incomplete"))
+
+
 def test_legacy_raw_backtest_runs_without_qfq_close(monkeypatch):
     """存量原始价格定义不得被默认前复权账本阻断。"""
     definition = {

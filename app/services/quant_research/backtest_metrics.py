@@ -14,6 +14,9 @@ def build_backtest_metrics(
     fills: list[dict],
     benchmark_curve: list[dict] | None = None,
     risk_free_rate: float = 0.0,
+    risk_decisions: list[dict] | None = None,
+    blocked_risk_exits: list[dict] | None = None,
+    rejections: list[dict] | None = None,
 ) -> dict:
     """从回测账本输出构建不依赖服务状态的收益、风险与成本诊断指标。"""
     initial_equity = _positive_finite(initial_cash)
@@ -86,6 +89,18 @@ def build_backtest_metrics(
     }
     if benchmark_curve is not None:
         metrics.update(_benchmark_metrics(benchmark_curve, initial_equity, trading_day_count))
+    if any(
+        value is not None
+        for value in (risk_decisions, blocked_risk_exits, rejections)
+    ):
+        metrics.update(
+            _risk_metrics(
+                curve_points,
+                risk_decisions or [],
+                blocked_risk_exits or [],
+                rejections or [],
+            )
+        )
     return metrics
 
 
@@ -128,6 +143,9 @@ def _valid_curve_points(equity_curve: list[dict]) -> list[dict[str, Any]]:
                 "month": date_key[:7],
                 "year": date_key[:4],
                 "index": index,
+                "cash": _finite_float(point.get("cash"), default=0.0) or 0.0,
+                "position_value": _finite_float(point.get("position_value"), default=0.0) or 0.0,
+                "exposure": _finite_float(point.get("exposure"), default=0.0) or 0.0,
             }
         )
     return points
@@ -265,3 +283,41 @@ def _finite_float(value: Any, default: float | None = 0.0) -> float | None:
 
 def _rounded(value: float, digits: int = 8) -> float:
     return round(_finite_float(value, default=0.0) or 0.0, digits)
+
+
+def _risk_metrics(
+    curve_points: list[dict[str, Any]],
+    risk_decisions: list[dict],
+    blocked_risk_exits: list[dict],
+    rejections: list[dict],
+) -> dict:
+    stock_ratios: list[float] = []
+    cash_ratios: list[float] = []
+    for point in curve_points:
+        equity = _finite_float(point.get("equity"), default=0.0) or 0.0
+        if equity <= 0:
+            continue
+        stock_ratios.append(_safe_ratio(_finite_float(point.get("position_value"), default=0.0) or 0.0, equity))
+        cash_ratios.append(_safe_ratio(_finite_float(point.get("cash"), default=0.0) or 0.0, equity))
+    exposure_days = {"0.0": 0, "0.3": 0, "0.6": 0, "1.0": 0}
+    for decision in risk_decisions:
+        exposure = _finite_float(decision.get("exposure"), default=None)
+        key = f"{exposure:.1f}" if exposure in {0.0, 0.3, 0.6, 1.0} else None
+        if key is not None:
+            exposure_days[key] += 1
+    return {
+        "average_stock_exposure": _rounded(_safe_ratio(sum(stock_ratios), len(stock_ratios))),
+        "average_cash_ratio": _rounded(_safe_ratio(sum(cash_ratios), len(cash_ratios))),
+        "exposure_days": exposure_days,
+        "blocked_risk_exit_count": len(blocked_risk_exits),
+        "blocked_risk_exit_reasons": _reason_counts(blocked_risk_exits),
+        "rejection_reasons": _reason_counts(rejections),
+    }
+
+
+def _reason_counts(items: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in items:
+        reason = str(item.get("reason") or "unknown")
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(sorted(counts.items()))

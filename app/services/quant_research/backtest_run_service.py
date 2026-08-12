@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, timedelta, timezone
+import hashlib
+import json
 import logging
 import math
 from typing import Any
@@ -14,6 +16,7 @@ from pymongo.errors import DuplicateKeyError
 from app.core.database import get_redis_client
 from app.core.redis_client import RedisService
 from app.services.quant_research.backtest_service import BacktestService
+from app.services.quant_research.benchmark_index_service import BenchmarkIndexService
 from app.services.quant_research.experiment_service import ExperimentService
 from app.services.quant_research.portfolio_construction import (
     PortfolioConstraints,
@@ -281,8 +284,20 @@ class BacktestRunService:
         if data_version["status"] != "verified":
             reason = data_version.get("reason", "unknown")
             raise ValueError(f"data_version_unverified:{reason}")
-        result = await asyncio.to_thread(
-            BacktestService().run,
+        risk_config = definition.get("risk_config")
+        risk_enabled = self._risk_enabled(risk_config)
+        if risk_enabled and corporate_action_mode != "qfq_total_return_chain_v1":
+            raise ValueError("risk_requires_total_return_definition")
+        benchmark_by_date = None
+        benchmark_version = None
+        if risk_enabled:
+            benchmark_records = await self._load_verified_benchmark(trading_days)
+            benchmark_by_date = {
+                self._as_date(record["trade_date"]): {"close": record["close"]}
+                for record in benchmark_records
+            }
+            benchmark_version = self._benchmark_version(benchmark_records)
+        run_arguments = (
             trading_days,
             rebalance_targets,
             prices_by_date,
@@ -290,12 +305,24 @@ class BacktestRunService:
             self.cost_rules,
             corporate_action_mode,
         )
+        if risk_enabled:
+            result = await asyncio.to_thread(
+                BacktestService().run,
+                *run_arguments,
+                benchmark_by_date=benchmark_by_date,
+                risk_config=risk_config,
+            )
+        else:
+            result = await asyncio.to_thread(BacktestService().run, *run_arguments)
         result = self._serialize_dates(result)
+        result_definition = dict(definition)
+        if benchmark_version is not None:
+            result_definition["benchmark_version"] = benchmark_version
         document = {
             "backtest_id": f"{experiment['experiment_id']}:{execution_rules_version}",
             "experiment_id": experiment["experiment_id"],
             "definition_hash": experiment["definition_hash"],
-            "definition": experiment["definition"],
+            "definition": result_definition,
             "research_run_id": research_run_id,
             "strategy_version": definition["strategy_id"],
             "data_version": definition["data_version"],
@@ -309,6 +336,8 @@ class BacktestRunService:
             "execution_rules_version": execution_rules_version,
             **result,
         }
+        if benchmark_version is not None:
+            document["benchmark_version"] = benchmark_version
         if portfolio_rules is not None:
             document["target_portfolios"] = {
                 signal_date.isoformat(): dict(weights)
@@ -316,6 +345,37 @@ class BacktestRunService:
             }
             document["portfolio_rules"] = portfolio_rules
         return document
+
+    async def _load_verified_benchmark(self, trading_days: list[date]) -> list[dict]:
+        if not trading_days:
+            raise ValueError("benchmark_data_incomplete:000300.SH")
+        return await BenchmarkIndexService(self.database).load_verified(
+            trading_days[0], trading_days[-1]
+        )
+
+    @staticmethod
+    def _risk_enabled(risk_config: Any) -> bool:
+        return isinstance(risk_config, dict) and risk_config.get("enabled") is True
+
+    @staticmethod
+    def _benchmark_version(records: list[dict]) -> dict[str, Any]:
+        normalized = [
+            {
+                "index_code": str(record.get("index_code") or "000300.SH"),
+                "trade_date": BacktestRunService._as_date(record["trade_date"]).isoformat(),
+                "close": float(record["close"]),
+            }
+            for record in records
+        ]
+        normalized.sort(key=lambda record: record["trade_date"])
+        encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return {
+            "index_code": "000300.SH",
+            "first_trade_date": normalized[0]["trade_date"],
+            "last_trade_date": normalized[-1]["trade_date"],
+            "record_count": len(normalized),
+            "content_hash": hashlib.sha256(encoded).hexdigest(),
+        }
 
     async def get(self, backtest_id: str) -> dict | None:
         document = await self.backtests.find_one({"backtest_id": backtest_id}, {"_id": 0})

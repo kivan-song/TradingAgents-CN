@@ -4,6 +4,12 @@ from collections.abc import Iterable, Mapping
 
 from app.models.quant_research import RebalanceFrequency
 from app.services.quant_research.backtest_metrics import build_backtest_metrics
+from app.services.quant_research.risk_engine import (
+    DrawdownGuard,
+    combine_exposures,
+    market_exposure,
+    volatility_exposure,
+)
 
 class BacktestService:
     def run(
@@ -14,8 +20,22 @@ class BacktestService:
         initial_cash: float,
         cost_rules: dict[str, float],
         corporate_action_mode: str = "qfq_total_return_chain_v1",
+        benchmark_by_date: dict[date, dict] | None = None,
+        risk_config: object | None = None,
     ) -> dict:
         """以原始开盘价成交、原始收盘价估值的确定性回测闭环。"""
+        if self._risk_enabled(risk_config):
+            if corporate_action_mode != "qfq_total_return_chain_v1":
+                raise ValueError("risk_requires_total_return_definition")
+            return self._run_with_risk(
+                trading_days,
+                rebalance_targets,
+                prices_by_date,
+                initial_cash,
+                cost_rules,
+                benchmark_by_date,
+                risk_config,
+            )
         if corporate_action_mode == "unadjusted_raw_price":
             return self._run_raw(
                 trading_days,
@@ -173,6 +193,324 @@ class BacktestService:
             "corporate_action_adjustments": corporate_action_adjustments,
             "metrics": build_backtest_metrics(initial_cash, equity_curve, fills),
         }
+
+    def _run_with_risk(
+        self,
+        trading_days: Iterable[date],
+        rebalance_targets: dict[date, Iterable[str] | Mapping[str, float]],
+        prices_by_date: dict[date, dict[str, dict]],
+        initial_cash: float,
+        cost_rules: dict[str, float],
+        benchmark_by_date: dict[date, dict] | None,
+        risk_config: object | None,
+    ) -> dict:
+        """按收盘信号、次日原始开盘价执行的前复权风险控制账本。"""
+        sessions = sorted(set(trading_days))
+        if initial_cash <= 0:
+            raise ValueError("initial_cash must be positive")
+        benchmark_quotes = self._validated_benchmark_quotes(benchmark_by_date)
+        pending_signals = sorted(rebalance_targets.items())
+        selection_target: Iterable[str] | Mapping[str, float] | None = None
+        selection_due = False
+        next_signal_index = 0
+        pending_risk_exposure = 1.0
+        applied_risk_exposure = 1.0
+        cash = float(initial_cash)
+        positions: dict[str, int] = {}
+        fills: list[dict] = []
+        rejections: list[dict] = []
+        equity_curve: list[dict] = []
+        position_measurement_values: dict[str, float] = {}
+        last_qfq_closes: dict[str, float] = {}
+        corporate_action_adjustment = 0.0
+        corporate_action_adjustments: list[dict] = []
+        risk_decisions: list[dict] = []
+        exposure_curve: list[dict] = []
+        blocked_risk_exits: list[dict] = []
+        blocked_risk_exit_latched = False
+        equity_returns: list[float] = []
+        previous_equity = float(initial_cash)
+        guard = DrawdownGuard()
+
+        for session in sessions:
+            daily_prices = prices_by_date.get(session, {})
+            for code in positions:
+                qfq_close = self._required_qfq_close(daily_prices, code)
+                previous_qfq_close = last_qfq_closes.get(code)
+                if previous_qfq_close is None:
+                    raise ValueError(f"missing_or_invalid_qfq_close:{code}")
+                position_measurement_values[code] *= qfq_close / previous_qfq_close
+                last_qfq_closes[code] = qfq_close
+
+            while (
+                next_signal_index < len(pending_signals)
+                and pending_signals[next_signal_index][0] < session
+            ):
+                selection_target = pending_signals[next_signal_index][1]
+                selection_due = True
+                next_signal_index += 1
+
+            risk_change = (
+                selection_target is not None
+                and abs(pending_risk_exposure - applied_risk_exposure) > 1e-12
+            )
+            if selection_due or risk_change:
+                target = self._scale_target_weights(selection_target, pending_risk_exposure)
+                required_codes = set(positions) | self._target_codes(target)
+                missing_open_codes = [
+                    code
+                    for code in sorted(required_codes)
+                    if not self._has_valid_raw_price(daily_prices, code, "raw_open")
+                ]
+                if missing_open_codes:
+                    if risk_change and pending_risk_exposure < applied_risk_exposure:
+                        for code in missing_open_codes:
+                            if code not in positions:
+                                continue
+                            blocked_risk_exits.append(
+                                {
+                                    "code": code,
+                                    "trade_date": session,
+                                    "reason": "missing_or_invalid_raw_open",
+                                    "unfilled_notional": round(
+                                        position_measurement_values.get(code, 0.0), 2
+                                    ),
+                                }
+                            )
+                            blocked_risk_exit_latched = True
+                else:
+                    execution_prices = {
+                        code: self._required_raw_price(daily_prices, code, "raw_open")
+                        for code in sorted(required_codes)
+                    }
+                    portfolio_value = cash + sum(
+                        quantity * execution_prices[code]
+                        for code, quantity in positions.items()
+                    )
+                    orders = self.build_rebalance_orders(
+                        positions, target, execution_prices, portfolio_value
+                    )
+                    order_reason = (
+                        "risk_reduction"
+                        if risk_change and pending_risk_exposure < applied_risk_exposure
+                        else "risk_recovery"
+                        if risk_change
+                        else "selection_rebalance"
+                    )
+                    orders = [{**order, "reason": order_reason} for order in orders]
+                    pre_trade_positions = dict(positions)
+                    execution_result = self.execute_orders(cash, positions, orders, cost_rules)
+                    cash = execution_result["cash"]
+                    positions = execution_result["positions"]
+                    session_fills = execution_result["fills"]
+                    fills.extend([{**fill, "execution_date": session} for fill in session_fills])
+                    self._apply_qfq_fills(
+                        session_fills,
+                        session,
+                        daily_prices,
+                        positions,
+                        pre_trade_positions,
+                        position_measurement_values,
+                        last_qfq_closes,
+                        corporate_action_adjustments,
+                        corporate_action_adjustment,
+                    )
+                    corporate_action_adjustment = self._corporate_adjustment_total(
+                        corporate_action_adjustments
+                    )
+                    session_rejections = execution_result["rejections"]
+                    rejections.extend(
+                        [{**rejection, "execution_date": session} for rejection in session_rejections]
+                    )
+                    if risk_change and pending_risk_exposure < applied_risk_exposure:
+                        filled_sells = {
+                            (fill["code"], fill["quantity"])
+                            for fill in session_fills
+                            if fill["side"] == "sell"
+                        }
+                        rejection_reason_by_code = {
+                            item["code"]: item["reason"] for item in session_rejections
+                        }
+                        for order in orders:
+                            if order["side"] != "sell" or (order["code"], order["quantity"]) in filled_sells:
+                                continue
+                            blocked_risk_exits.append(
+                                {
+                                    "code": order["code"],
+                                    "trade_date": session,
+                                    "reason": f"order_rejected:{rejection_reason_by_code.get(order['code'], 'unknown')}",
+                                    "unfilled_notional": round(order["quantity"] * order["price"], 2),
+                                }
+                            )
+                            blocked_risk_exit_latched = True
+                    if not session_rejections:
+                        completed_risk_reduction = (
+                            risk_change and pending_risk_exposure < applied_risk_exposure
+                        )
+                        applied_risk_exposure = pending_risk_exposure
+                        selection_due = False
+                        if completed_risk_reduction:
+                            blocked_risk_exit_latched = False
+
+            close_value = sum(position_measurement_values.values())
+            equity = round(cash + close_value + corporate_action_adjustment, 2)
+            if previous_equity > 0:
+                equity_returns.append(equity / previous_equity - 1.0)
+            blocked_today = any(item["trade_date"] == session for item in blocked_risk_exits)
+            market = market_exposure(self._benchmark_closes_through(benchmark_quotes, session))
+            drawdown = guard.update(session, equity, market.exposure, blocked_today)
+            volatility = volatility_exposure(
+                equity_returns,
+                target=self._risk_config_value(risk_config, "target_volatility", 0.08),
+            )
+            combined = combine_exposures(market, drawdown, volatility)
+            if blocked_risk_exit_latched and combined.exposure > pending_risk_exposure:
+                combined = type(combined)(
+                    pending_risk_exposure,
+                    f"{combined.reason}|blocked_risk_exit",
+                    combined.diagnostics,
+                )
+            pending_risk_exposure = combined.exposure
+            decision = {
+                "trade_date": session,
+                "market": self._decision_payload(market),
+                "drawdown": self._decision_payload(drawdown),
+                "volatility": self._decision_payload(volatility),
+                "exposure": combined.exposure,
+                "reason": combined.reason,
+            }
+            risk_decisions.append(decision)
+            exposure_curve.append({"trade_date": session, "exposure": combined.exposure})
+            equity_curve.append(
+                {
+                    "trade_date": session,
+                    "cash": round(cash, 2),
+                    "position_value": round(close_value, 2),
+                    "corporate_action_adjustment": round(corporate_action_adjustment, 2),
+                    "equity": equity,
+                    "exposure": combined.exposure,
+                }
+            )
+            previous_equity = equity
+
+        if selection_due:
+            final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
+            missing_code = next(
+                (
+                    code
+                    for code in sorted(set(positions) | self._target_codes(selection_target))
+                    if not self._has_valid_raw_price(final_prices, code, "raw_open")
+                ),
+                None,
+            )
+            if missing_code is not None:
+                raise ValueError(f"missing_or_invalid_raw_open:{missing_code}")
+
+        return {
+            "cash": round(cash, 2),
+            "positions": positions,
+            "fills": fills,
+            "rejections": rejections,
+            "equity_curve": equity_curve,
+            "corporate_action_adjustments": corporate_action_adjustments,
+            "risk_decisions": risk_decisions,
+            "exposure_curve": exposure_curve,
+            "blocked_risk_exits": blocked_risk_exits,
+            "metrics": build_backtest_metrics(
+                initial_cash,
+                equity_curve,
+                fills,
+                risk_decisions=risk_decisions,
+                blocked_risk_exits=blocked_risk_exits,
+                rejections=rejections,
+            ),
+        }
+
+    @staticmethod
+    def _risk_enabled(risk_config: object | None) -> bool:
+        if isinstance(risk_config, Mapping):
+            return risk_config.get("enabled") is True
+        return getattr(risk_config, "enabled", False) is True
+
+    @staticmethod
+    def _risk_config_value(risk_config: object | None, key: str, default: float) -> float:
+        value = risk_config.get(key, default) if isinstance(risk_config, Mapping) else getattr(risk_config, key, default)
+        return float(value)
+
+    @staticmethod
+    def _decision_payload(decision) -> dict:
+        return {"exposure": decision.exposure, "reason": decision.reason, "diagnostics": decision.diagnostics}
+
+    @staticmethod
+    def _validated_benchmark_quotes(benchmark_by_date: dict[date, dict] | None) -> dict[date, float]:
+        if not isinstance(benchmark_by_date, Mapping):
+            raise ValueError("benchmark_data_incomplete:000300.SH")
+        quotes: dict[date, float] = {}
+        for trade_date, row in benchmark_by_date.items():
+            try:
+                close = float(row.get("close") if isinstance(row, Mapping) else row)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError("benchmark_data_incomplete:000300.SH") from error
+            if not isinstance(trade_date, date) or not isfinite(close) or close <= 0:
+                raise ValueError("benchmark_data_incomplete:000300.SH")
+            quotes[trade_date] = close
+        return quotes
+
+    @staticmethod
+    def _benchmark_closes_through(benchmark_quotes: dict[date, float], session: date) -> list[float]:
+        closes = [close for trade_date, close in sorted(benchmark_quotes.items()) if trade_date <= session]
+        if session not in benchmark_quotes:
+            raise ValueError("benchmark_data_incomplete:000300.SH")
+        return closes
+
+    def _apply_qfq_fills(
+        self,
+        session_fills: list[dict],
+        session: date,
+        daily_prices: dict[str, dict],
+        positions: dict[str, int],
+        pre_trade_positions: dict[str, int],
+        position_measurement_values: dict[str, float],
+        last_qfq_closes: dict[str, float],
+        corporate_action_adjustments: list[dict],
+        corporate_action_adjustment: float,
+    ) -> None:
+        del corporate_action_adjustment
+        for fill in session_fills:
+            code = fill["code"]
+            if fill["side"] == "sell":
+                pre_trade_quantity = pre_trade_positions[code]
+                released_measurement_value = position_measurement_values[code] * fill["quantity"] / pre_trade_quantity
+                position_measurement_values[code] -= released_measurement_value
+                raw_sell_notional = fill["quantity"] * fill["price"]
+                corporate_action_adjustments.append(
+                    {
+                        "trade_date": session,
+                        "code": code,
+                        "quantity": fill["quantity"],
+                        "raw_sell_notional": round(raw_sell_notional, 2),
+                        "released_measurement_value": round(released_measurement_value, 2),
+                        "adjustment": round(released_measurement_value - raw_sell_notional, 2),
+                    }
+                )
+                if positions.get(code, 0) == 0:
+                    del position_measurement_values[code]
+                    del last_qfq_closes[code]
+            else:
+                position_measurement_values[code] = position_measurement_values.get(code, 0.0) + fill["quantity"] * fill["price"]
+                last_qfq_closes[code] = self._required_qfq_close(daily_prices, code)
+
+    @staticmethod
+    def _corporate_adjustment_total(corporate_action_adjustments: list[dict]) -> float:
+        return sum(float(item["adjustment"]) for item in corporate_action_adjustments)
+
+    @classmethod
+    def _scale_target_weights(
+        cls,
+        targets: Iterable[str] | Mapping[str, float] | None,
+        exposure: float,
+    ) -> dict[str, float]:
+        return {code: weight * exposure for code, weight in cls._target_weights(targets or {}).items()}
 
     def _run_raw(
         self,
