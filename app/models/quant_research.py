@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.services.quant_research.strategy_registry import StrategyRegistry
+
 
 class RebalanceFrequency(str, Enum):
     WEEKLY = "weekly"
@@ -62,6 +64,20 @@ class ResearchRunRequest(BaseModel):
     def 校验日期范围(self) -> "ResearchRunRequest":
         if self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
+        try:
+            strategy = StrategyRegistry().get(self.strategy_version)
+        except ValueError as exc:
+            raise ValueError(f"不支持的策略版本: {self.strategy_version}") from exc
+        if self.frequency.value not in strategy["frequencies"]:
+            raise ValueError(
+                f"策略 {self.strategy_version} 不支持 {self.frequency.value} 调仓频率"
+            )
+        if "top_n" not in self.model_fields_set:
+            object.__setattr__(self, "top_n", strategy["top_n"])
+        if self.top_n != strategy["top_n"]:
+            raise ValueError(
+                f"策略 {self.strategy_version} 的目标持仓数必须为 {strategy['top_n']}"
+            )
         return self
 
 

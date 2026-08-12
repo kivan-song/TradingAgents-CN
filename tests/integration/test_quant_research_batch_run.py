@@ -246,3 +246,76 @@ def test_default_research_run_uses_defensive_weekly_strategy_and_persists_defini
         }
 
     asyncio.run(scenario())
+
+
+def test_research_run_request_uses_registry_constraints_and_exposes_all_strategies(monkeypatch):
+    """策略注册表发生变更但请求仍能写入不兼容定义时，此测试应失败。"""
+
+    async def scenario():
+        repository = _MemoryRepository()
+        service = ResearchRunService(
+            calendar_service=_SeededCalendar(),
+            repository=repository,
+            snapshot_service=_SeededSnapshotService(),
+            universe_service=_SeededUniverseService(),
+            scoring_service=_SeededScoringService(),
+            scheduler_service=_NoopScheduler(),
+            run_id_factory=lambda: "策略约束验收运行-001",
+        )
+        application = FastAPI()
+        application.include_router(router, prefix="/api")
+        application.dependency_overrides[get_current_user] = lambda: {"id": "验收用户"}
+        monkeypatch.setattr("app.routers.quant_research.ResearchRunService", lambda: service)
+
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            strategies = await client.get("/api/quant-research/strategies")
+            assert strategies.status_code == 200
+            assert {item["id"] for item in strategies.json()["data"]} == {
+                "a_share_equal_weight_v1",
+                "a_share_quality_value_momentum_v1",
+                "a_share_quality_value_robust_trend_v2",
+                "a_share_defensive_multifactor_v3",
+            }
+
+            invalid_frequency = await client.post(
+                "/api/quant-research/research-runs",
+                json={
+                    "start_date": "2024-01-01",
+                    "end_date": "2024-02-29",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
+                    "frequency": "monthly",
+                    "top_n": 10,
+                },
+            )
+            assert invalid_frequency.status_code == 422
+
+            invalid_positions = await client.post(
+                "/api/quant-research/research-runs",
+                json={
+                    "start_date": "2024-01-01",
+                    "end_date": "2024-02-29",
+                    "strategy_version": "a_share_defensive_multifactor_v3",
+                    "frequency": "weekly",
+                    "top_n": 11,
+                },
+            )
+            assert invalid_positions.status_code == 422
+
+            legacy_run = await client.post(
+                "/api/quant-research/research-runs",
+                json={
+                    "start_date": "2024-01-01",
+                    "end_date": "2024-02-29",
+                    "strategy_version": "a_share_quality_value_momentum_v1",
+                    "frequency": "monthly",
+                    "top_n": 30,
+                },
+            )
+            assert legacy_run.status_code == 200
+            persisted = await repository.get_run(legacy_run.json()["data"]["run_id"])
+            assert persisted["definition"]["strategy_id"] == "a_share_quality_value_momentum_v1"
+            assert persisted["definition"]["frequency"] == "monthly"
+            assert persisted["definition"]["top_n"] == 30
+
+    asyncio.run(scenario())

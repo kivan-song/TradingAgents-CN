@@ -175,6 +175,11 @@ async def get_strategy(user: dict = Depends(get_current_user)):
     return ok(StrategyRegistry().get(_DEFAULT_STRATEGY_VERSION))
 
 
+@router.get("/strategies")
+async def list_strategies(user: dict = Depends(get_current_user)):
+    return ok(StrategyRegistry().list())
+
+
 @router.get("/data-status")
 async def get_data_status(user: dict = Depends(get_current_user)):
     return ok(await DataSnapshotService().get_data_status())

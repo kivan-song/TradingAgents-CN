@@ -38,7 +38,7 @@ export interface ResearchRunRequest {
   start_date: string
   end_date: string
   frequency: RebalanceFrequency
-  strategy_version: 'a_share_defensive_multifactor_v3'
+  strategy_version: string
   top_n: number
   initial_cash: number
   force_rebuild: boolean
@@ -163,6 +163,7 @@ export interface BacktestRunDetail {
 
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<StrategyDefinition>('/api/quant-research/strategy'),
+  getStrategies: () => ApiClient.get<StrategyDefinition[]>('/api/quant-research/strategies'),
   getDataStatus: () => ApiClient.get<QuantResearchDataStatus>('/api/quant-research/data-status'),
   createResearchRun: (request: ResearchRunRequest) =>
     ApiClient.post<ResearchRunDetail>('/api/quant-research/research-runs', request, {

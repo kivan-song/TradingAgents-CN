@@ -67,11 +67,18 @@
         </el-form-item>
         <el-form-item label="调仓频率">
           <el-radio-group v-model="runForm.frequency">
-            <el-radio value="weekly">周频</el-radio>
+            <el-radio v-for="frequency in strategy?.frequencies ?? []" :key="frequency" :value="frequency">
+              {{ frequency === 'weekly' ? '周频' : '月频' }}
+            </el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="策略版本">
+          <el-select v-model="runForm.strategy_version" @change="applyStrategyConstraints">
+            <el-option v-for="item in strategyOptions" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="目标持仓数">
-          <el-input-number v-model="runForm.top_n" :min="1" :max="10" :precision="0" />
+          <el-input-number v-model="runForm.top_n" :min="strategyPositionLimit" :max="strategyPositionLimit" :precision="0" :disabled="Boolean(strategy)" />
         </el-form-item>
         <el-form-item label="初始模拟资金">
           <el-input-number v-model="runForm.initial_cash" :min="1" :precision="0" :step="10000" />
@@ -114,7 +121,8 @@ import { quantResearchApi, type QuantResearchDataStatus, type ResearchRunDetail,
 import { buildResearchRunDetailRoute } from '@/utils/quantResearchRoutes'
 
 const router = useRouter()
-const strategy = ref<StrategyDefinition | null>(null)
+const strategyOptions = ref<StrategyDefinition[]>([])
+const strategy = computed(() => strategyOptions.value.find(item => item.id === runForm.value.strategy_version) ?? null)
 const status = ref<QuantResearchDataStatus | null>(null)
 const runs = ref<ResearchRunDetail[]>([])
 const loadingStrategy = ref(false)
@@ -143,6 +151,12 @@ const statusTagType = (value: ResearchRunStatus): 'success' | 'warning' | 'info'
 const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 const goToSync = () => router.push('/settings/sync')
 const openDetail = (runId: string) => router.push(buildResearchRunDetailRoute(runId))
+const applyStrategyConstraints = () => {
+  const selected = strategy.value
+  if (!selected) return
+  runForm.value.frequency = selected.frequencies[0]
+  runForm.value.top_n = selected.top_n
+}
 
 const loadRuns = async () => {
   loadingRuns.value = true
@@ -152,8 +166,9 @@ const loadInitialData = async () => {
   loadingStrategy.value = true
   loadingStatus.value = true
   try {
-    const [strategyResponse, statusResponse] = await Promise.all([quantResearchApi.getStrategy(), quantResearchApi.getDataStatus(), loadRuns()])
-    strategy.value = strategyResponse.data
+    const [strategyResponse, statusResponse] = await Promise.all([quantResearchApi.getStrategies(), quantResearchApi.getDataStatus(), loadRuns()])
+    strategyOptions.value = strategyResponse.data
+    applyStrategyConstraints()
     status.value = statusResponse.data
     const latestDate = statusResponse.data.latest_daily_quote_date || ''
     runForm.value.start_date = latestDate
