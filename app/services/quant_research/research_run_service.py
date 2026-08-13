@@ -25,6 +25,10 @@ from app.services.quant_research.universe_service import UniverseService
 class ResearchRunRecord(dict):
     """保留完整检查点字段，并兼容服务层常用的属性读取。"""
 
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.setdefault("data_unavailable_signal_dates", [])
+
     def __getattr__(self, name: str) -> Any:
         if name == "completed_dates":
             name = "completed_signal_dates"

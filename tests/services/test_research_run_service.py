@@ -10,6 +10,7 @@ from app.models.quant_research import ResearchRunRequest, ResearchRunStatus
 from app.services.quant_research.research_calendar_service import RebalancePlan
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
+    ResearchRunRecord,
     _MongoResearchRunRepository,
     execute_research_run,
 )
@@ -197,6 +198,11 @@ class EmptyScoringService:
         return [] if self.calls == 1 else FakeScoringService().score_snapshot(securities)
 
 
+class AllEmptyScoringService:
+    def score_snapshot(self, securities):
+        return []
+
+
 class FakeScoringService:
     def score_snapshot(self, securities):
         return [
@@ -289,6 +295,53 @@ def test_空评分日期记录数据缺口诊断并返回部分成功():
             "universe_exclusions": {"listing_age": 1},
         }
         assert result.checkpoints["2024-02-29"]["status"] == "completed"
+
+    asyncio.run(scenario())
+
+
+def test_旧研究运行文档缺少数据缺口字段时使用空列表默认值():
+    result = ResearchRunRecord(
+        {
+            "run_id": "run-old",
+            "status": "succeeded",
+        }
+    )
+
+    assert result.data_unavailable_signal_dates == []
+
+
+def test_所有信号日期均数据缺口时返回部分成功并保留完整诊断():
+    async def scenario():
+        repository = FakeRepository()
+        service = ResearchRunService(
+            calendar_service=FakeCalendarService(make_plans()),
+            repository=repository,
+            snapshot_service=FakeSnapshotService(),
+            universe_service=FakeUniverseService(),
+            scoring_service=AllEmptyScoringService(),
+            scheduler_service=FakeSchedulerService(),
+            run_id_factory=lambda: "run-001",
+        )
+        run = await service.submit(make_request())
+
+        result = await service.execute(run.run_id)
+
+        assert result.status.value == "partial_success"
+        assert result.completed_signal_dates == 0
+        assert result.data_unavailable_signal_dates == [
+            {
+                "signal_date": "2024-01-31",
+                "reason": "no_eligible_candidates",
+                "snapshot_exclusions": {"missing_required_data": 2},
+                "universe_exclusions": {"listing_age": 1},
+            },
+            {
+                "signal_date": "2024-02-29",
+                "reason": "no_eligible_candidates",
+                "snapshot_exclusions": {},
+                "universe_exclusions": {},
+            },
+        ]
 
     asyncio.run(scenario())
 

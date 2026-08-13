@@ -55,3 +55,23 @@ python -m pytest --import-mode=importlib tests/services/test_research_run_servic
 ## Diff 检查
 
 `git diff --check` 通过；仅修改 brief 允许的四个代码/测试文件，并新增本报告文件。
+
+## 审查修复记录
+
+- 修复旧 Mongo 研究运行文档缺少 `data_unavailable_signal_dates` 时的兼容问题：`ResearchRunRecord` 包装字典时补充空列表默认值，旧记录访问该属性不再抛出 `AttributeError`。
+- 新增回归测试覆盖旧文档安全默认值。
+- 新增所有信号日期均为 `data_unavailable` 时的测试，确认最终状态为 `partial_success`，且两天的快照排除和股票池排除诊断均完整保留。
+
+### 修复验证
+
+TDD 失败阶段：旧文档回归测试失败并复现 `AttributeError: data_unavailable_signal_dates`；全日期数据缺口测试先通过。
+
+本地定向测试命令：
+
+```powershell
+python -m pytest --import-mode=importlib tests/services/test_research_run_service.py tests/models/test_quant_research_models.py -q
+```
+
+实际输出摘要：`29 passed, 2 warnings in 1.13s`。警告仍为仓库既有的 Pydantic class-based config 弃用警告。
+
+Docker 仍受同一环境问题阻塞：容器内缺少 pytest，实际错误为 `/usr/local/bin/python: No module named pytest`。
