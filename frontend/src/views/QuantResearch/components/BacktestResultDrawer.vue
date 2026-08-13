@@ -151,7 +151,7 @@ import {
   formatBacktestCurrency,
   formatBacktestNumber
 } from '@/utils/backtestMetrics'
-import { formatDataGapSummary } from '@/utils/dataGapDisplay'
+import { formatBlockedRiskExitReason, formatDataGapSummary } from '@/utils/dataGapDisplay'
 import BacktestComparison from './BacktestComparison.vue'
 import BacktestEquityChart from './BacktestEquityChart.vue'
 import BacktestTradeDetails from './BacktestTradeDetails.vue'
@@ -214,13 +214,6 @@ const blockedRiskExitDescription = computed(() => {
     .map(([reason, count]) => `${formatBlockedRiskExitReason(reason)}：${count} 次`)
     .join('；')
 })
-
-const formatBlockedRiskExitReason = (reason: string) =>
-  (
-    ({
-      missing_or_invalid_raw_open: '缺失或无效的原始开盘价'
-    }) as Record<string, string>
-  )[reason] || reason
 
 const formatDataGapReason = (reason: string | undefined) =>
   (

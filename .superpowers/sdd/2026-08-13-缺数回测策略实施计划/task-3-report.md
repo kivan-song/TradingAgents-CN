@@ -68,3 +68,20 @@ docker compose -p tradingagents-feature --env-file 'D:\songqiwang\trading\Tradin
 ```
 
 实际输出摘要：Docker 容器创建成功，但仍在测试启动前失败，错误为 `sh: yarn: not found`；另有缺少 `BAIDU_API_KEY`、`BAIDU_SECRET_KEY` 和 compose `version` 已废弃的环境警告。本轮未修改容器镜像或后端配置。
+
+## 最终审查修复轮次
+
+### 修改内容
+
+- 将受阻风险退出原因格式化函数提取到 `dataGapDisplay.ts`，供回测结果抽屉复用。
+- 已知 `missing_or_invalid_raw_open` 继续显示“缺失或无效的原始开盘价”；未知机器码统一显示“风险退出原因未知”，不再透传英文机器码。
+- 新增未知风险退出原因的回归测试。
+
+### 最终验证
+
+```powershell
+frontend\node_modules\.bin\vitest.cmd run src/utils/__tests__/dataGapDisplay.test.ts
+frontend\node_modules\.bin\vue-tsc.cmd --noEmit
+```
+
+实际输出摘要：Vitest 1 个测试文件、5 个测试全部通过；`vue-tsc --noEmit` 退出码为 0。

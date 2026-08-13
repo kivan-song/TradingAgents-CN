@@ -26,3 +26,10 @@ export const formatDataGapSummary = (input: DataGapSummaryInput = {}) => {
     firstEffectiveDate: effectiveSignalDates.length ? [...effectiveSignalDates].sort()[0] : '-'
   }
 }
+
+export const formatBlockedRiskExitReason = (reason: string) =>
+  (
+    {
+      missing_or_invalid_raw_open: '缺失或无效的原始开盘价'
+    } as Record<string, string>
+  )[reason] || '风险退出原因未知'

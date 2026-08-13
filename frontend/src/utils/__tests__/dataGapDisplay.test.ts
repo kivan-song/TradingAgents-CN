@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDataGapSummary } from '../dataGapDisplay'
+import { formatBlockedRiskExitReason, formatDataGapSummary } from '../dataGapDisplay'
 
 describe('formatDataGapSummary', () => {
   it('根据有效信号日期和计划信号数计算缺口摘要', () => {
@@ -59,5 +59,11 @@ describe('formatDataGapSummary', () => {
       coverage: '50.00%',
       firstEffectiveDate: '2021-11-12'
     })
+  })
+})
+
+describe('formatBlockedRiskExitReason', () => {
+  it('将未知风险退出机器码安全降级为中文提示', () => {
+    expect(formatBlockedRiskExitReason('unexpected_machine_code')).toBe('风险退出原因未知')
   })
 })
