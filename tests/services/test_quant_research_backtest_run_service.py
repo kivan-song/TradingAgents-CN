@@ -532,10 +532,10 @@ def test_v3_backtest_uses_cash_or_previous_target_for_missing_snapshots():
         service._load_defensive_targets(
             "experiment-1",
             [
-                {"signal_date": "2021-08-13"},
-                {"signal_date": "2021-11-05"},
-                {"signal_date": "2021-11-12"},
                 {"signal_date": "2021-11-19"},
+                {"signal_date": "2021-08-13"},
+                {"signal_date": "2021-11-12"},
+                {"signal_date": "2021-11-05"},
             ],
             [{"signal_date": "2021-08-13", "reason": "no_eligible_candidates"}],
         )
@@ -567,6 +567,29 @@ def test_v3_backtest_uses_cash_or_previous_target_for_missing_snapshots():
     ]
 
 
+def test_v3_backtest_rejects_duplicate_signal_dates():
+    """重复信号日期必须在读取快照前被拒绝，避免覆盖统计失真。"""
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": SnapshotsCollection([]),
+            "quant_research_backtests": None,
+        }
+    )
+
+    with pytest.raises(ValueError, match="^duplicate_signal_date:2021-08-13$"):
+        asyncio.run(
+            service._load_defensive_targets(
+                "experiment-1",
+                [
+                    {"signal_date": "2021-08-13"},
+                    {"signal_date": "2021-08-13"},
+                ],
+            )
+        )
+
+
 def test_v3_backtest_result_includes_missing_snapshot_diagnostics(monkeypatch):
     """防守回测结果必须公开缺口、有效信号和覆盖率统计。"""
     definition = {
@@ -591,10 +614,10 @@ def test_v3_backtest_result_includes_missing_snapshot_diagnostics(monkeypatch):
                     "definition_hash": "definition-1",
                     "definition": definition,
                     "plans": [
-                        {"signal_date": "2021-08-13"},
-                        {"signal_date": "2021-11-05"},
-                        {"signal_date": "2021-11-12"},
                         {"signal_date": "2021-11-19"},
+                        {"signal_date": "2021-08-13"},
+                        {"signal_date": "2021-11-12"},
+                        {"signal_date": "2021-11-05"},
                     ],
                     "data_unavailable_signal_dates": [
                         {

@@ -351,7 +351,7 @@ class BacktestRunService:
         if benchmark_version is not None:
             document["benchmark_version"] = benchmark_version
         if portfolio_rules is not None:
-            signal_dates = [self._as_date(plan["signal_date"]) for plan in plans]
+            signal_dates = self._ordered_signal_dates(plans)
             gap_dates = {
                 self._as_date(item["signal_date"])
                 for item in data_gaps
@@ -464,8 +464,8 @@ class BacktestRunService:
             if isinstance(item, dict) and item.get("signal_date")
         }
         current_codes: set[str] = set()
-        for plan in plans:
-            signal_date = self._as_date(plan["signal_date"])
+        previous_target: dict[str, float] | None = None
+        for signal_date in self._ordered_signal_dates(plans):
             rows = await self.snapshots.find(
                 {
                     "experiment_id": experiment_id,
@@ -494,7 +494,7 @@ class BacktestRunService:
                         ),
                     }
                 )
-                targets[signal_date] = dict(targets[max(targets)]) if targets else {}
+                targets[signal_date] = dict(previous_target or {})
                 continue
             ranked = [
                 self._defensive_snapshot_security(row, signal_date)
@@ -503,8 +503,17 @@ class BacktestRunService:
             targets[signal_date] = build_target_weights(
                 ranked, current_codes, constraints
             )
+            previous_target = dict(targets[signal_date])
             current_codes = set(targets[signal_date])
         return targets, rule_summary, data_gaps
+
+    @classmethod
+    def _ordered_signal_dates(cls, plans: list[dict]) -> list[date]:
+        signal_dates = sorted(cls._as_date(plan["signal_date"]) for plan in plans)
+        for previous_date, signal_date in zip(signal_dates, signal_dates[1:]):
+            if signal_date == previous_date:
+                raise ValueError(f"duplicate_signal_date:{signal_date.isoformat()}")
+        return signal_dates
 
     @staticmethod
     def _defensive_portfolio_rules() -> tuple[PortfolioConstraints, dict[str, float | int | str]]:

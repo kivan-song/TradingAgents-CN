@@ -31,3 +31,18 @@ docker compose -p tradingagents-feature --env-file 'D:\songqiwang\trading\Tradin
 ```
 
 实际结果：`96 passed, 3 warnings in 10.50s`。警告为既有 Pydantic 弃用提示、配置管理弃用提示，以及 Docker Compose 的未设置密钥/`version` 字段提示；不影响测试通过。
+
+## 审查修复轮次
+
+### 修改内容
+
+- `_load_defensive_targets` 先将计划日期解析、升序排列并校验唯一性；缺口时使用显式 `previous_target` 复制上一有效目标，首个缺口保持空目标，不再依赖字典最大键。
+- `_run_unlocked` 复用相同的日期排序和重复校验来计算有效日期、计划信号数与预热天数，避免输入存储顺序造成统计偏差。
+- 若存在重复日期，加载和结果构造路径均抛出 `ValueError("duplicate_signal_date:<date>")`。
+- 新增乱序计划和重复日期回归测试；有效且不重复的既有路径保持不变。
+
+### 失败验证与定向测试
+
+实现前执行新增用例，出现三项预期失败：乱序时 2021-11-19 被错误设置为空目标、缺口诊断顺序错误、重复日期未抛错。
+
+Docker 定向测试命令同上，修复后实际结果：`97 passed, 3 warnings in 7.07s`。警告仍为既有 Pydantic/配置弃用提示及 Docker Compose 环境提示。
