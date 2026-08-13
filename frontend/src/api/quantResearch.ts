@@ -177,7 +177,7 @@ export type BacktestExperimentGroup =
 
 export interface BacktestComparisonRow {
   backtest_id: string
-  experiment_group: BacktestExperimentGroup | null
+  experiment_group: string | null
   annualized_return: number | null
   max_drawdown: number | null
   sharpe_ratio: number | null
@@ -203,7 +203,7 @@ export interface BacktestComparisonDetail {
     target_volatilities: number[]
     main_parameters: {
       top_n: number | null
-      target_volatility: number
+      target_volatility: number | null
     }
   }
 }

@@ -43,7 +43,9 @@
         {{
           comparison.stability_matrix.drawdown_threshold_offsets.map(formatPercent).join(' / ')
         }}； 目标波动率
-        {{ comparison.stability_matrix.target_volatilities.map(formatPercent).join(' / ') }}。
+        {{ comparison.stability_matrix.target_volatilities.map(formatPercent).join(' / ') }}；主参数：持仓数
+        {{ comparison.stability_matrix.main_parameters.top_n ?? '未提供' }}，目标波动率
+        {{ formatMainTargetVolatility(comparison.stability_matrix.main_parameters.target_volatility) }}。
       </p>
     </template>
 
@@ -54,7 +56,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { BacktestComparisonDetail } from '@/api/quantResearch'
-import { BACKTEST_EXPERIMENT_GROUPS, formatComparisonRow } from '@/utils/backtestComparison'
+import {
+  buildComparisonDisplayRows,
+  formatIncomparableReason,
+  formatMainTargetVolatility
+} from '@/utils/backtestComparison'
 import { formatBacktestPercent } from '@/utils/backtestMetrics'
 
 const props = withDefaults(
@@ -77,30 +83,7 @@ const incomparableReasonText = computed(() => {
   return props.comparison.incomparable_reasons.map(formatIncomparableReason).join('；')
 })
 
-const displayRows = computed(() =>
-  BACKTEST_EXPERIMENT_GROUPS.map(({ key, label }) => {
-    const row = props.comparison?.rows.find(item => item.experiment_group === key)
-    return {
-      experimentGroup: label,
-      ...formatComparisonRow(row)
-    }
-  })
-)
-
-const formatIncomparableReason = (reason: string) =>
-  (
-    ({
-      'experiments_not_comparable:market_data_version': '市场数据版本不一致',
-      'experiments_not_comparable:benchmark_version': '基准版本不一致',
-      'experiments_not_comparable:cost_rules': '成本规则不一致',
-      'experiments_not_comparable:benchmark_index': '基准指数不一致',
-      'experiments_not_comparable:risk_free_rate': '无风险利率不一致',
-      'experiments_not_comparable:history_range': '回测区间不一致',
-      'experiments_not_comparable:data_version': '数据版本不一致',
-      'experiments_not_comparable:corporate_action_mode': '公司行动处理方式不一致',
-      'experiments_not_comparable:execution_rules_version': '执行规则版本不一致'
-    }) as Record<string, string>
-  )[reason] || `比较口径不一致：${reason}`
+const displayRows = computed(() => buildComparisonDisplayRows(props.comparison?.rows ?? []))
 </script>
 
 <style scoped lang="scss">
