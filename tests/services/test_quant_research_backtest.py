@@ -191,6 +191,34 @@ def _all_visible_float_values_are_finite(value):
     return True
 
 
+@pytest.mark.parametrize(
+    ("corporate_action_mode", "risk_enabled"),
+    [
+        ("unadjusted_raw_price", False),
+        ("qfq_total_return_chain_v1", False),
+        ("unadjusted_raw_price", True),
+        ("qfq_total_return_chain_v1", True),
+    ],
+)
+@pytest.mark.parametrize("invalid_initial_cash", [float("inf"), float("nan"), True, 1e308])
+def test_backtest_rejects_initial_cash_before_valuation_or_risk_drawdown(
+    corporate_action_mode,
+    risk_enabled,
+    invalid_initial_cash,
+):
+    with pytest.raises(ValueError, match="initial_cash must be a finite positive amount"):
+        BacktestService().run(
+            trading_days=[date(2024, 1, 2)],
+            rebalance_targets={},
+            prices_by_date={},
+            initial_cash=invalid_initial_cash,
+            cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+            corporate_action_mode=corporate_action_mode,
+            benchmark_by_date={date(2024, 1, 2): {"close": 100.0}},
+            risk_config={"enabled": risk_enabled},
+        )
+
+
 @pytest.mark.parametrize("corporate_action_mode", ["unadjusted_raw_price", "qfq_total_return_chain_v1"])
 def test_backtest_rejects_huge_finite_open_sell_without_non_finite_visible_values(
     corporate_action_mode,

@@ -1,5 +1,6 @@
 from datetime import date
 from math import isfinite
+from sys import float_info
 from collections.abc import Iterable, Mapping
 
 from app.models.quant_research import RebalanceFrequency
@@ -24,6 +25,7 @@ class BacktestService:
         risk_config: object | None = None,
     ) -> dict:
         """以原始开盘价成交、原始收盘价估值的确定性回测闭环。"""
+        initial_cash = self._validated_initial_cash(initial_cash)
         if self._risk_enabled(risk_config):
             if corporate_action_mode != "qfq_total_return_chain_v1":
                 raise ValueError("risk_requires_total_return_definition")
@@ -460,6 +462,25 @@ class BacktestService:
                 rejections=rejections,
             ),
         }
+
+    @staticmethod
+    def _validated_initial_cash(initial_cash: object) -> float:
+        try:
+            cash = float(initial_cash)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(
+                "initial_cash must be a finite positive amount with finite valuation and cost headroom"
+            ) from error
+        if (
+            isinstance(initial_cash, bool)
+            or not isfinite(cash)
+            or cash <= 0
+            or cash > float_info.max / 2
+        ):
+            raise ValueError(
+                "initial_cash must be a finite positive amount with finite valuation and cost headroom"
+            )
+        return cash
 
     @staticmethod
     def _risk_enabled(risk_config: object | None) -> bool:
