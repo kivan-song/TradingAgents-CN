@@ -270,9 +270,10 @@ class BacktestRunService:
         if not experiment["definition_hash"]:
             raise ValueError("experiment_definition_missing")
         portfolio_rules = None
+        target_portfolios = None
         if definition.get("strategy_id") == "a_share_defensive_multifactor_v3":
             (
-                rebalance_targets,
+                target_portfolios,
                 portfolio_rules,
                 data_gaps,
             ) = await self._load_defensive_targets(
@@ -280,6 +281,15 @@ class BacktestRunService:
                 plans,
                 research_run.get("data_unavailable_signal_dates"),
             )
+            gap_dates = {
+                self._as_date(item["signal_date"])
+                for item in data_gaps
+            }
+            rebalance_targets = {
+                signal_date: weights
+                for signal_date, weights in target_portfolios.items()
+                if signal_date not in gap_dates
+            }
         else:
             rebalance_targets = await self._load_targets(
                 experiment["experiment_id"], plans, definition["top_n"]
@@ -361,7 +371,7 @@ class BacktestRunService:
             ]
             document["target_portfolios"] = {
                 signal_date.isoformat(): dict(weights)
-                for signal_date, weights in rebalance_targets.items()
+                for signal_date, weights in target_portfolios.items()
             }
             document["portfolio_rules"] = portfolio_rules
             document["data_gaps"] = data_gaps

@@ -24,7 +24,7 @@
         <el-progress :percentage="progressPercent" :status="progressStatus" :stroke-width="14" />
         <el-descriptions :column="3" border class="run-details">
           <el-descriptions-item label="完成 / 总数">{{ currentRun.completed_signal_dates }} / {{ currentRun.total_signal_dates }}</el-descriptions-item>
-          <el-descriptions-item label="成功 / 失败 / 跳过 / 待处理">{{ runCounters.completed }} / {{ runCounters.failed }} / {{ runCounters.skipped }} / {{ runCounters.pending }}</el-descriptions-item>
+          <el-descriptions-item label="成功 / 失败 / 跳过 / 数据不可用 / 待处理">{{ runCounters.completed }} / {{ runCounters.failed }} / {{ runCounters.skipped }} / {{ runCounters.unavailable }} / {{ runCounters.pending }}</el-descriptions-item>
           <el-descriptions-item label="当前信号日">{{ currentRun.current_signal_date || '-' }}</el-descriptions-item>
           <el-descriptions-item label="最近心跳">{{ formatTime(currentRun.heartbeat_at) }}</el-descriptions-item>
           <el-descriptions-item label="预计剩余时间">{{ estimatedRemaining }}</el-descriptions-item>
@@ -100,8 +100,9 @@ import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, ty
 import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
 import BacktestTaskList from './components/BacktestTaskList.vue'
 import { getBacktestAutoOpenState, getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
-import { getResearchRunCounters } from '@/utils/quantResearchProgress'
+import { getResearchRunCounters, getResearchRunProgressPercent } from '@/utils/quantResearchProgress'
 import { createBacktestPollingScheduler, type BacktestPollingScheduler } from '@/utils/backtestPolling'
+import { formatDataUnavailableSignalDate } from '@/utils/dataGapDisplay'
 
 const props = defineProps<{ runId: string }>()
 const router = useRouter()
@@ -132,8 +133,7 @@ const automaticallyOpenedBacktestIds = new Set<string>()
 
 const activeStatuses: ResearchRunDetail['status'][] = ['queued', 'running']
 const runCounters = computed(() => getResearchRunCounters(currentRun.value))
-const failedCount = computed(() => runCounters.value.failed)
-const progressPercent = computed(() => currentRun.value?.total_signal_dates ? Math.round(((currentRun.value.completed_signal_dates + failedCount.value) / currentRun.value.total_signal_dates) * 100) : 0)
+const progressPercent = computed(() => getResearchRunProgressPercent(currentRun.value))
 const progressStatus = computed(() => currentRun.value?.status === 'failed' ? 'exception' : currentRun.value?.status === 'cancelled' ? 'warning' : currentRun.value?.status === 'succeeded' ? 'success' : undefined)
 const canResume = computed(() => ['failed', 'partial_success', 'cancelled'].includes(currentRun.value?.status || ''))
 const canCancel = computed(() => activeStatuses.includes(currentRun.value?.status || 'cancelled'))
@@ -145,8 +145,7 @@ const dataUnavailableSignalDates = computed(() =>
 )
 const dataUnavailableSignalDateList = computed(() =>
   dataUnavailableSignalDates.value
-    .map(item => item.signal_date)
-    .filter((date): date is string => typeof date === 'string' && Boolean(date))
+    .map(formatDataUnavailableSignalDate)
     .join('、') || '暂无可用日期信息'
 )
 const backtestCreateDisabled = computed(() =>

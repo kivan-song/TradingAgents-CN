@@ -168,6 +168,12 @@ class BacktestRunDetail(BaseModel):
     warning: str | None = None
     corporate_action_mode: str | None = None
     execution_rules_version: str | None = None
+    data_gaps: list[dict[str, Any]] | None = None
+    effective_signal_dates: list[str] | None = None
+    signal_date_count: int | None = None
+    effective_signal_count: int | None = None
+    data_coverage: float | None = None
+    warmup_days: int | None = None
 
 
 class BacktestRunResponse(BaseModel):

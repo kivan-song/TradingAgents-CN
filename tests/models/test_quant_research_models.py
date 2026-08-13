@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.models.quant_research import (
+    BacktestRunDetail,
     FactorSnapshotResponse,
     RebalanceFrequency,
     ResearchRunDetail,
@@ -11,6 +12,59 @@ from app.models.quant_research import (
     ResearchRunStage,
     ResearchRunStatus,
 )
+
+
+def test_回测详情序列化保留缺数诊断字段():
+    """响应模型不得在 FastAPI 序列化时丢弃后端已生成的缺数诊断。"""
+    detail = BacktestRunDetail(
+        backtest_id="backtest-001",
+        research_run_id="run-001",
+        data_gaps=[{"signal_date": "2024-01-05", "reason": "snapshot_missing"}],
+        effective_signal_dates=["2024-01-12"],
+        signal_date_count=2,
+        effective_signal_count=1,
+        data_coverage=0.5,
+        warmup_days=7,
+    )
+
+    assert detail.model_dump() == {
+        "backtest_id": "backtest-001",
+        "research_run_id": "run-001",
+        "status": "queued",
+        "stage": "queued",
+        "progress_percent": 0,
+        "created_at": None,
+        "started_at": None,
+        "finished_at": None,
+        "error_summary": None,
+        "metrics": None,
+        "equity_curve": None,
+        "fills": None,
+        "rejections": None,
+        "cash": None,
+        "positions": None,
+        "corporate_action_adjustments": None,
+        "definition": None,
+        "strategy_version": None,
+        "data_version": None,
+        "research_source": None,
+        "start_date": None,
+        "end_date": None,
+        "frequency": None,
+        "universe_mode": None,
+        "experiment_id": None,
+        "definition_hash": None,
+        "market_data_version": None,
+        "warning": None,
+        "corporate_action_mode": None,
+        "execution_rules_version": None,
+        "data_gaps": [{"signal_date": "2024-01-05", "reason": "snapshot_missing"}],
+        "effective_signal_dates": ["2024-01-12"],
+        "signal_date_count": 2,
+        "effective_signal_count": 1,
+        "data_coverage": 0.5,
+        "warmup_days": 7,
+    }
 
 
 def test_研究运行请求使用预期默认值():

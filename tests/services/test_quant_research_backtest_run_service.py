@@ -671,6 +671,85 @@ def test_v3_backtest_result_includes_missing_snapshot_diagnostics(monkeypatch):
     assert result["warmup_days"] == 91
 
 
+def test_v3_backtest_does_not_execute_fills_on_missing_snapshot_signal_date(monkeypatch):
+    """缺口日期仅用于审计，不能作为下一交易日的实际调仓信号。"""
+    definition = {
+        "strategy_id": "a_share_defensive_multifactor_v3",
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-03",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "v3-gap-execution-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [
+                        {"signal_date": "2024-01-01"},
+                        {"signal_date": "2024-01-02"},
+                    ],
+                    "data_unavailable_signal_dates": [
+                        {
+                            "signal_date": "2024-01-02",
+                            "reason": "no_eligible_candidates",
+                        }
+                    ],
+                }
+            ),
+            "quant_research_factor_snapshots": SnapshotsCollection(
+                [
+                    {
+                        "experiment_id": "experiment-1",
+                        "signal_trade_date": "2024-01-01",
+                        "symbol": "000001.SZ",
+                        "rank": 1,
+                        "industry": "银行",
+                        "factor_scores": {"volatility_60d": 0.20},
+                    }
+                ]
+            ),
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is False
+        return (
+            [date(2024, 1, 2), date(2024, 1, 3)],
+            {
+                date(2024, 1, 2): {
+                    "000001": {"raw_open": 10.0, "raw_close": 10.0}
+                },
+                date(2024, 1, 3): {
+                    "000001": {"raw_open": 20.0, "raw_close": 20.0}
+                },
+            },
+            {"status": "verified"},
+        )
+
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+
+    result = asyncio.run(service._run_unlocked("v3-gap-execution-run"))
+
+    assert result["target_portfolios"] == {
+        "2024-01-01": {"000001": 0.12},
+        "2024-01-02": {"000001": 0.12},
+    }
+    assert [
+        fill for fill in result["fills"] if fill["execution_date"] == "2024-01-03"
+    ] == []
+
+
 def test_total_return_backtest_requires_qfq_close_and_uses_definition_versions(monkeypatch):
     """总收益口径缺少前复权收盘价必须拒绝，且结果版本须继承定义。"""
     definition = {

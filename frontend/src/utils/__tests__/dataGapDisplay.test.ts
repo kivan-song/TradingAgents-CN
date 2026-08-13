@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { formatBlockedRiskExitReason, formatDataGapSummary } from '../dataGapDisplay'
+import {
+  formatBlockedRiskExitReason,
+  formatDataGapSummary,
+  formatDataUnavailableSignalDate
+} from '../dataGapDisplay'
 
 describe('formatDataGapSummary', () => {
   it('根据有效信号日期和计划信号数计算缺口摘要', () => {
@@ -65,5 +69,29 @@ describe('formatDataGapSummary', () => {
 describe('formatBlockedRiskExitReason', () => {
   it('将未知风险退出机器码安全降级为中文提示', () => {
     expect(formatBlockedRiskExitReason('unexpected_machine_code')).toBe('风险退出原因未知')
+  })
+})
+
+describe('formatDataUnavailableSignalDate', () => {
+  it('显示中文缺口原因和快照、股票池排除统计', () => {
+    expect(
+      formatDataUnavailableSignalDate({
+        signal_date: '2024-01-31',
+        reason: 'no_eligible_candidates',
+        snapshot_exclusions: { missing_required_data: 2 },
+        universe_exclusions: { listing_age: 1 }
+      })
+    ).toBe('2024-01-31：无可用候选；快照排除：缺少必需数据 2；股票池排除：上市时长不足 1')
+  })
+
+  it('对未知机器码使用中文兜底', () => {
+    expect(
+      formatDataUnavailableSignalDate({
+        signal_date: '2024-01-31',
+        reason: 'unexpected_machine_code',
+        snapshot_exclusions: { unexpected_snapshot_code: 3 },
+        universe_exclusions: { unexpected_universe_code: 4 }
+      })
+    ).toBe('2024-01-31：数据不可用；快照排除：未知排除原因 3；股票池排除：未知排除原因 4')
   })
 })
