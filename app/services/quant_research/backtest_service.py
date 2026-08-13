@@ -538,11 +538,12 @@ class BacktestService:
         for session in sessions:
             daily_prices = prices_by_date.get(session, {})
             for code, daily_price in daily_prices.items():
+                raw_close_value = daily_price.get("raw_close")
                 try:
-                    raw_close = float(daily_price.get("raw_close"))
-                except (TypeError, ValueError):
+                    raw_close = float(raw_close_value)
+                except (TypeError, ValueError, OverflowError):
                     continue
-                if raw_close > 0:
+                if not isinstance(raw_close_value, bool) and isfinite(raw_close) and raw_close > 0:
                     last_raw_closes[code] = raw_close
             while (
                 next_signal_index < len(pending_signals)
@@ -660,14 +661,15 @@ class BacktestService:
         code: str,
         last_raw_closes: dict[str, float],
     ) -> float:
+        raw_close_value = daily_prices.get(code, {}).get("raw_close")
         try:
-            raw_close = float(daily_prices.get(code, {}).get("raw_close"))
-        except (TypeError, ValueError):
+            raw_close = float(raw_close_value)
+        except (TypeError, ValueError, OverflowError):
             raw_close = 0.0
-        if raw_close > 0:
+        if not isinstance(raw_close_value, bool) and isfinite(raw_close) and raw_close > 0:
             return raw_close
         carried_close = last_raw_closes.get(code)
-        if carried_close is not None and carried_close > 0:
+        if carried_close is not None and isfinite(carried_close) and carried_close > 0:
             return carried_close
         raise ValueError(f"missing_or_invalid_raw_close:{code}")
 

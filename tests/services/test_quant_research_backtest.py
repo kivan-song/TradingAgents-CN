@@ -558,6 +558,44 @@ def test_backtest_carries_forward_last_close_for_held_stock_without_daily_quote(
     assert result["equity_curve"][1]["equity"] == result["equity_curve"][0]["equity"]
 
 
+@pytest.mark.parametrize("invalid_raw_close", [float("inf"), float("nan"), float("-inf"), True])
+def test_raw_price_backtest_carries_forward_valid_close_for_invalid_held_close(invalid_raw_close):
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+        rebalance_targets={date(2024, 1, 1): ["000001"]},
+        prices_by_date={
+            date(2024, 1, 2): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0},
+            },
+            date(2024, 1, 3): {
+                "000001": {"raw_close": invalid_raw_close},
+            },
+        },
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        corporate_action_mode="unadjusted_raw_price",
+    )
+
+    assert [point["equity"] for point in result["equity_curve"]] == [10_000.0, 10_000.0]
+    assert all(isfinite(point["equity"]) for point in result["equity_curve"])
+
+
+def test_raw_price_backtest_rejects_infinite_close_without_valid_carry_forward():
+    with pytest.raises(ValueError, match="missing_or_invalid_raw_close:000001"):
+        BacktestService().run(
+            trading_days=[date(2024, 1, 2)],
+            rebalance_targets={date(2024, 1, 1): ["000001"]},
+            prices_by_date={
+                date(2024, 1, 2): {
+                    "000001": {"raw_open": 10.0, "raw_close": float("inf")},
+                },
+            },
+            initial_cash=10_000.0,
+            cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+            corporate_action_mode="unadjusted_raw_price",
+        )
+
+
 def test_backtest_defers_rebalance_until_all_target_stocks_have_open_prices():
     result = BacktestService().run(
         trading_days=[date(2022, 4, 18), date(2022, 4, 25), date(2022, 4, 29)],
