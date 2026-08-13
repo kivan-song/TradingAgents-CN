@@ -30,6 +30,24 @@
           </el-descriptions>
         </section>
         <section>
+          <h3>信号数据覆盖</h3>
+          <el-alert
+            v-if="dataGapSummary.gapCount > 0"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="`发现 ${dataGapSummary.gapCount} 个缺口信号日`"
+            :description="dataGapDescription"
+          />
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="缺口信号日">{{ dataGapSummary.gapCount }}</el-descriptions-item>
+            <el-descriptions-item label="覆盖率">{{ dataGapSummary.coverage }}</el-descriptions-item>
+            <el-descriptions-item label="首个有效信号日">{{ dataGapSummary.firstEffectiveDate }}</el-descriptions-item>
+            <el-descriptions-item label="预热天数">{{ formatWholeNumber(result.warmup_days) }}</el-descriptions-item>
+            <el-descriptions-item label="有效信号区间" :span="2">{{ effectiveSignalDateRange }}</el-descriptions-item>
+          </el-descriptions>
+        </section>
+        <section>
           <h3>风险诊断</h3>
           <el-alert
             v-if="blockedRiskExitCount > 0"
@@ -133,6 +151,7 @@ import {
   formatBacktestCurrency,
   formatBacktestNumber
 } from '@/utils/backtestMetrics'
+import { formatDataGapSummary } from '@/utils/dataGapDisplay'
 import BacktestComparison from './BacktestComparison.vue'
 import BacktestEquityChart from './BacktestEquityChart.vue'
 import BacktestTradeDetails from './BacktestTradeDetails.vue'
@@ -163,6 +182,24 @@ const displayValue = (value: unknown) => {
   return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 const metricGroups = computed(() => buildBacktestMetricGroups(props.result?.metrics))
+const dataGapSummary = computed(() => formatDataGapSummary(props.result ?? {}))
+const effectiveSignalDates = computed(() =>
+  Array.isArray(props.result?.effective_signal_dates)
+    ? props.result.effective_signal_dates.filter((date): date is string => typeof date === 'string')
+    : []
+)
+const effectiveSignalDateRange = computed(() => {
+  const dates = [...effectiveSignalDates.value].sort()
+  return dates.length ? formatDateRange(dates[0], dates.at(-1)) : '-'
+})
+const dataGapDetails = computed(() =>
+  Array.isArray(props.result?.data_gaps) ? props.result.data_gaps : []
+)
+const dataGapDescription = computed(() =>
+  dataGapDetails.value
+    .map(item => `${displayValue(item.signal_date)}：${displayValue(item.reason)}`)
+    .join('；') || '暂无可用缺口详情'
+)
 const riskLevelDurations = computed(() =>
   formatRiskLevelDurations(props.result?.metrics?.exposure_days)
 )

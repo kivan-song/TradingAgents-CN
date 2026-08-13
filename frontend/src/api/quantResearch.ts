@@ -44,6 +44,13 @@ export interface ResearchRunRequest {
   force_rebuild: boolean
 }
 
+export interface DataGapDiagnostic {
+  signal_date: string
+  reason?: string
+  snapshot_exclusions?: Record<string, number>
+  universe_exclusions?: Record<string, number>
+}
+
 export interface StrategyDefinition {
   id: string
   name: string
@@ -60,7 +67,7 @@ export interface ResearchRunDetail {
   data_version: string
   research_source: 'tushare'
   frequency: RebalanceFrequency
-  status: ResearchRunStatus
+  status: ResearchRunStatus | 'data_unavailable'
   stage: ResearchRunStage
   start_date: string
   end_date: string
@@ -68,6 +75,7 @@ export interface ResearchRunDetail {
   completed_signal_dates: number
   failed_signal_dates?: Array<{ signal_date: string; error: string }>
   skipped_signal_dates?: Array<{ signal_date: string; reason?: string }>
+  data_unavailable_signal_dates?: DataGapDiagnostic[]
   current_signal_date: string | null
   heartbeat_at: string | null
   error_summary: string | null
@@ -165,6 +173,12 @@ export interface BacktestRunDetail {
   execution_rules_version?: string
   corporate_action_adjustments?: Array<Record<string, unknown>> | null
   definition?: BacktestDefinition | null
+  data_gaps?: DataGapDiagnostic[] | null
+  effective_signal_dates?: string[] | null
+  signal_date_count?: number | null
+  effective_signal_count?: number | null
+  data_coverage?: number | null
+  warmup_days?: number | null
 }
 
 export type BacktestExperimentGroup =

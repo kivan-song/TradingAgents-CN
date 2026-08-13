@@ -30,6 +30,15 @@
           <el-descriptions-item label="预计剩余时间">{{ estimatedRemaining }}</el-descriptions-item>
           <el-descriptions-item label="错误">{{ currentRun.error_summary || latestFailedError || '-' }}</el-descriptions-item>
         </el-descriptions>
+        <el-alert
+          v-if="dataUnavailableSignalDates.length"
+          class="data-gap-alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="`有 ${dataUnavailableSignalDates.length} 个信号日未生成快照`"
+          :description="dataUnavailableSignalDateList"
+        />
         <div class="run-actions">
           <el-button v-if="canResume" type="primary" @click="resumeRun">恢复</el-button>
           <el-button v-if="canCancel" type="danger" plain @click="cancelRun">取消</el-button>
@@ -87,7 +96,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, type ResearchRunDetail, type ResearchRunStatus } from '@/api/quantResearch'
+import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, type ResearchRunDetail } from '@/api/quantResearch'
 import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
 import BacktestTaskList from './components/BacktestTaskList.vue'
 import { getBacktestAutoOpenState, getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
@@ -121,7 +130,7 @@ let backtestResultRequestGeneration = 0
 let createBacktestRequestGeneration = 0
 const automaticallyOpenedBacktestIds = new Set<string>()
 
-const activeStatuses: ResearchRunStatus[] = ['queued', 'running']
+const activeStatuses: ResearchRunDetail['status'][] = ['queued', 'running']
 const runCounters = computed(() => getResearchRunCounters(currentRun.value))
 const failedCount = computed(() => runCounters.value.failed)
 const progressPercent = computed(() => currentRun.value?.total_signal_dates ? Math.round(((currentRun.value.completed_signal_dates + failedCount.value) / currentRun.value.total_signal_dates) * 100) : 0)
@@ -129,6 +138,17 @@ const progressStatus = computed(() => currentRun.value?.status === 'failed' ? 'e
 const canResume = computed(() => ['failed', 'partial_success', 'cancelled'].includes(currentRun.value?.status || ''))
 const canCancel = computed(() => activeStatuses.includes(currentRun.value?.status || 'cancelled'))
 const latestFailedError = computed(() => currentRun.value?.failed_signal_dates?.at(-1)?.error || '')
+const dataUnavailableSignalDates = computed(() =>
+  Array.isArray(currentRun.value?.data_unavailable_signal_dates)
+    ? currentRun.value.data_unavailable_signal_dates
+    : []
+)
+const dataUnavailableSignalDateList = computed(() =>
+  dataUnavailableSignalDates.value
+    .map(item => item.signal_date)
+    .filter((date): date is string => typeof date === 'string' && Boolean(date))
+    .join('、') || '暂无可用日期信息'
+)
 const backtestCreateDisabled = computed(() =>
   creatingBacktest.value ||
   !['succeeded', 'partial_success'].includes(currentRun.value?.status || '') ||
@@ -140,10 +160,10 @@ const estimatedRemaining = computed(() => {
   const elapsed = Date.now() - new Date(run.created_at).getTime()
   return `约 ${Math.ceil(Math.max(0, elapsed / run.completed_signal_dates * runCounters.value.pending) / 60000)} 分钟（按当前平均耗时）`
 })
-const statusLabel = (value: ResearchRunStatus) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]
-const statusTagType = (value: ResearchRunStatus): 'success' | 'warning' | 'info' | 'danger' => {
+const statusLabel = (value: ResearchRunDetail['status']) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', data_unavailable: '数据不可用', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]
+const statusTagType = (value: ResearchRunDetail['status']): 'success' | 'warning' | 'info' | 'danger' => {
   if (value === 'succeeded') return 'success'
-  if (value === 'partial_success') return 'warning'
+  if (value === 'partial_success' || value === 'data_unavailable') return 'warning'
   if (value === 'failed') return 'danger'
   return 'info'
 }
@@ -365,7 +385,7 @@ onBeforeUnmount(() => {
 .page-header { justify-content: space-between; }
 .page-header h1 { margin: 4px 0 0; font-size: 24px; }
 .page-header p, .snapshot-hint { margin: 6px 0 0; color: var(--el-text-color-secondary); }
-.run-details, .preview-summary { margin-top: 16px; }
+.run-details, .preview-summary, .data-gap-alert { margin-top: 16px; }
 .run-actions, .backtest-task-list { margin-top: 16px; }
 .factor-scores { display: flex; flex-wrap: wrap; gap: 4px; }
 </style>
