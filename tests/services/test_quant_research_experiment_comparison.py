@@ -1,8 +1,147 @@
 import asyncio
+import json
+import math
 
 from app.services.quant_research.experiment_comparison_service import (
     ExperimentComparisonService,
 )
+
+
+def test_compare_rejects_duplicate_backtest_ids_as_one_backtest():
+    service = ExperimentComparisonService(
+        {"quant_research_backtests": _Backtests([_backtest("baseline", "baseline")])}
+    )
+
+    try:
+        asyncio.run(service.compare(["baseline", "baseline"]))
+    except ValueError as error:
+        assert str(error) == "at_least_two_backtests_required"
+    else:
+        raise AssertionError("duplicate IDs must not satisfy the two-backtest requirement")
+
+
+def test_compare_reports_every_definition_difference_and_masks_non_common_values():
+    baseline = _backtest("baseline", "baseline")
+    changed = _backtest(
+        "changed",
+        "combined_risk",
+        definition={
+            **baseline["definition"],
+            "strategy_id": "different_strategy",
+            "start_date": "2024-02-01",
+            "end_date": "2025-01-31",
+            "frequency": "monthly",
+            "top_n": 8,
+            "initial_cash": 200_000,
+            "universe_mode": "different_universe",
+            "execution_rules_version": "execution-v2",
+            "corporate_action_mode": "corporate-action-v2",
+            "data_version": "snapshot-v2",
+            "risk_free_rate": 0.03,
+            "experiment_group": "combined_risk",
+        },
+        cost_rules={"rate": 0.001, "min": 10.0, "stamp_duty_rate": 0.001},
+        market_data_version={"status": "verified", "content_hash": "market-v2"},
+        benchmark_version={"index_code": "000905.SH", "content_hash": "benchmark-v2"},
+    )
+    service = ExperimentComparisonService(
+        {"quant_research_backtests": _Backtests([baseline, changed])}
+    )
+
+    result = asyncio.run(service.compare(["baseline", "changed"]))
+
+    assert result["incomparable_reasons"] == [
+        "experiments_not_comparable:strategy_id",
+        "experiments_not_comparable:start_date",
+        "experiments_not_comparable:end_date",
+        "experiments_not_comparable:frequency",
+        "experiments_not_comparable:top_n",
+        "experiments_not_comparable:initial_cash",
+        "experiments_not_comparable:universe_mode",
+        "experiments_not_comparable:execution_rules_version",
+        "experiments_not_comparable:corporate_action_mode",
+        "experiments_not_comparable:data_version",
+        "experiments_not_comparable:cost_rules",
+        "experiments_not_comparable:market_data_version",
+        "experiments_not_comparable:benchmark_index",
+        "experiments_not_comparable:benchmark_version",
+        "experiments_not_comparable:risk_free_rate",
+    ]
+    assert result["common_definition"] == {
+        "history_range": {"start_date": None, "end_date": None},
+        "data_version": None,
+        "market_data_version": None,
+        "cost_rules": None,
+        "corporate_action_mode": None,
+        "execution_rules_version": None,
+        "benchmark_index": None,
+        "benchmark_version": None,
+        "risk_free_rate": None,
+    }
+
+
+def test_compare_masks_non_finite_and_boolean_metrics_from_response_and_target_check():
+    invalid = _backtest(
+        "baseline",
+        "baseline",
+        metrics={
+            "annualized_return": math.nan,
+            "max_drawdown": math.inf,
+            "sharpe_ratio": True,
+            "calmar_ratio": -math.inf,
+            "turnover": True,
+            "transaction_cost": math.nan,
+        },
+        exposure_curve=[
+            {"exposure": math.nan},
+            {"exposure": math.inf},
+            {"exposure": True},
+        ],
+    )
+    companion = _backtest("combined", "combined_risk")
+    service = ExperimentComparisonService(
+        {"quant_research_backtests": _Backtests([invalid, companion])}
+    )
+
+    result = asyncio.run(service.compare(["baseline", "combined"]))
+    row = result["rows"][0]
+
+    assert row == {
+        "backtest_id": "baseline",
+        "experiment_group": "baseline",
+        "annualized_return": None,
+        "max_drawdown": None,
+        "sharpe_ratio": None,
+        "calmar_ratio": None,
+        "turnover": None,
+        "transaction_cost": None,
+        "average_exposure": None,
+        "meets_both_targets": False,
+    }
+
+
+def test_compare_does_not_leak_non_standard_numbers_from_main_parameters():
+    baseline = _backtest(
+        "baseline",
+        "baseline",
+        definition={
+            **_backtest("ignored", "baseline")["definition"],
+            "top_n": math.inf,
+            "risk_config": {"enabled": True, "target_volatility": math.nan},
+        },
+    )
+    companion = _backtest("combined", "combined_risk")
+    service = ExperimentComparisonService(
+        {"quant_research_backtests": _Backtests([baseline, companion])}
+    )
+
+    result = asyncio.run(service.compare(["baseline", "combined"]))
+
+    assert result["stability_matrix"]["main_parameters"] == {
+        "top_n": None,
+        "target_volatility": None,
+    }
+    json.dumps(result, allow_nan=False)
 
 
 class _Cursor:

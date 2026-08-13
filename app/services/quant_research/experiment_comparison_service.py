@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import math
+from numbers import Real
 from typing import Any
 
 from app.services.quant_research.experiment_service import ExperimentService
@@ -45,7 +47,7 @@ class ExperimentComparisonService:
         self.backtests = database[self.collection_name]
 
     async def compare(self, backtest_ids: list[str]) -> dict:
-        if len(backtest_ids) < 2:
+        if len(set(backtest_ids)) < 2:
             raise ValueError("at_least_two_backtests_required")
         documents = await self.backtests.find(
             {"backtest_id": {"$in": backtest_ids}}, {"_id": 0}
@@ -68,43 +70,49 @@ class ExperimentComparisonService:
         }
 
     def _common_definition(self, documents: list[dict]) -> tuple[dict, list[str]]:
-        first = documents[0]
-        reference = self._definition_values(first)
+        definition_values = [self._definition_values(document) for document in documents]
+        reference = definition_values[0]
         reasons: list[str] = []
         experiment_service = ExperimentService()
-        for document in documents[1:]:
-            try:
-                experiment_service.assert_comparable(first, document)
-            except ValueError as error:
-                self._append_reason(reasons, str(error))
-            values = self._definition_values(document)
-            for field in (
-                "cost_rules",
-                "market_data_version",
-                "benchmark_version",
-                "benchmark_index",
-                "risk_free_rate",
+        comparable_fields = (
+            *experiment_service.comparable_fields,
+            "cost_rules",
+            "market_data_version",
+            "benchmark_index",
+            "benchmark_version",
+            "risk_free_rate",
+        )
+        for field in comparable_fields:
+            if any(
+                values[field] != reference[field] for values in definition_values[1:]
             ):
-                if values[field] != reference[field]:
-                    self._append_reason(reasons, f"experiments_not_comparable:{field}")
+                self._append_reason(reasons, f"experiments_not_comparable:{field}")
+
+        common_values = {
+            field: (
+                self._json_safe(reference[field])
+                if not any(
+                    values[field] != reference[field]
+                    for values in definition_values[1:]
+                )
+                else None
+            )
+            for field in comparable_fields
+        }
 
         return {
             "history_range": {
-                "start_date": reference["start_date"],
-                "end_date": reference["end_date"],
+                "start_date": common_values["start_date"],
+                "end_date": common_values["end_date"],
             },
-            "data_version": reference["data_version"],
-            "market_data_version": reference["market_data_version"] if not any(
-                reason.endswith(":market_data_version") for reason in reasons
-            ) else None,
-            "cost_rules": reference["cost_rules"],
-            "corporate_action_mode": reference["corporate_action_mode"],
-            "execution_rules_version": reference["execution_rules_version"],
-            "benchmark_index": reference["benchmark_index"],
-            "benchmark_version": reference["benchmark_version"] if not any(
-                reason.endswith(":benchmark_version") for reason in reasons
-            ) else None,
-            "risk_free_rate": reference["risk_free_rate"],
+            "data_version": common_values["data_version"],
+            "market_data_version": common_values["market_data_version"],
+            "cost_rules": common_values["cost_rules"],
+            "corporate_action_mode": common_values["corporate_action_mode"],
+            "execution_rules_version": common_values["execution_rules_version"],
+            "benchmark_index": common_values["benchmark_index"],
+            "benchmark_version": common_values["benchmark_version"],
+            "risk_free_rate": common_values["risk_free_rate"],
         }, reasons
 
     @staticmethod
@@ -119,8 +127,13 @@ class ExperimentComparisonService:
             "benchmark_version"
         )
         return {
+            "strategy_id": definition.get("strategy_id"),
             "start_date": definition.get("start_date"),
             "end_date": definition.get("end_date"),
+            "frequency": definition.get("frequency"),
+            "top_n": definition.get("top_n"),
+            "initial_cash": definition.get("initial_cash"),
+            "universe_mode": definition.get("universe_mode"),
             "data_version": definition.get("data_version", document.get("data_version")),
             "cost_rules": document.get(
                 "cost_rules",
@@ -154,34 +167,55 @@ class ExperimentComparisonService:
 
     def _metric_row(self, document: dict) -> dict:
         metrics = document.get("metrics") or {}
-        annualized_return = metrics.get("annualized_return")
-        max_drawdown = metrics.get("max_drawdown")
+        annualized_return = self._finite_real(metrics.get("annualized_return"))
+        max_drawdown = self._finite_real(metrics.get("max_drawdown"))
         return {
             "backtest_id": document["backtest_id"],
             "experiment_group": self._experiment_group(document),
             "annualized_return": annualized_return,
             "max_drawdown": max_drawdown,
-            "sharpe_ratio": metrics.get("sharpe_ratio"),
-            "calmar_ratio": metrics.get("calmar_ratio"),
-            "turnover": metrics.get("turnover"),
-            "transaction_cost": metrics.get("transaction_cost"),
+            "sharpe_ratio": self._finite_real(metrics.get("sharpe_ratio")),
+            "calmar_ratio": self._finite_real(metrics.get("calmar_ratio")),
+            "turnover": self._finite_real(metrics.get("turnover")),
+            "transaction_cost": self._finite_real(metrics.get("transaction_cost")),
             "average_exposure": self._average_exposure(document.get("exposure_curve", [])),
             "meets_both_targets": (
-                isinstance(annualized_return, (int, float))
-                and isinstance(max_drawdown, (int, float))
+                annualized_return is not None
+                and max_drawdown is not None
                 and annualized_return >= self.target["annualized_return"]
                 and max_drawdown >= self.target["max_drawdown"]
             ),
         }
 
-    @staticmethod
-    def _average_exposure(exposure_curve: Iterable[dict]) -> float | None:
+    def _average_exposure(self, exposure_curve: Iterable[dict]) -> float | None:
         exposures = [
-            float(item["exposure"])
+            exposure
             for item in exposure_curve
-            if isinstance(item.get("exposure"), (int, float))
+            if (exposure := self._finite_real(item.get("exposure"))) is not None
         ]
         return round(sum(exposures) / len(exposures), 6) if exposures else None
+
+    @staticmethod
+    def _finite_real(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, Real):
+            return None
+        try:
+            normalized = float(value)
+        except (OverflowError, TypeError, ValueError):
+            return None
+        return normalized if math.isfinite(normalized) else None
+
+    @classmethod
+    def _json_safe(cls, value: Any) -> Any:
+        if isinstance(value, Real) and not isinstance(value, bool):
+            return cls._finite_real(value)
+        if isinstance(value, dict):
+            return {key: cls._json_safe(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [cls._json_safe(item) for item in value]
+        if isinstance(value, tuple):
+            return [cls._json_safe(item) for item in value]
+        return value
 
     def _experiment_group(self, document: dict) -> str | None:
         definition = document.get("definition", document)
@@ -204,6 +238,8 @@ class ExperimentComparisonService:
         definition = document.get("definition", document)
         risk_config = definition.get("risk_config") or {}
         return {
-            "top_n": definition.get("top_n"),
-            "target_volatility": risk_config.get("target_volatility", 0.08),
+            "top_n": self._json_safe(definition.get("top_n")),
+            "target_volatility": self._json_safe(
+                risk_config.get("target_volatility", 0.08)
+            ),
         }
