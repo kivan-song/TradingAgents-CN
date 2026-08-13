@@ -123,6 +123,12 @@ export interface BacktestMetrics {
   transaction_cost?: number | null
   cost_to_gross_profit?: number | null
   fill_count?: number | null
+  average_stock_exposure?: number | null
+  average_cash_ratio?: number | null
+  exposure_days?: Record<'0.0' | '0.3' | '0.6' | '1.0', number> | null
+  blocked_risk_exit_count?: number | null
+  blocked_risk_exit_reasons?: Record<string, number> | null
+  rejection_reasons?: Record<string, number> | null
 }
 
 export interface BacktestDefinition {
@@ -161,6 +167,47 @@ export interface BacktestRunDetail {
   definition?: BacktestDefinition | null
 }
 
+export type BacktestExperimentGroup =
+  | 'baseline'
+  | 'market_regime'
+  | 'drawdown_guard'
+  | 'target_volatility'
+  | 'combined_risk'
+  | 'stability_matrix'
+
+export interface BacktestComparisonRow {
+  backtest_id: string
+  experiment_group: BacktestExperimentGroup | null
+  annualized_return: number | null
+  max_drawdown: number | null
+  sharpe_ratio: number | null
+  calmar_ratio: number | null
+  turnover: number | null
+  transaction_cost: number | null
+  average_exposure: number | null
+  meets_both_targets: boolean
+}
+
+export interface BacktestComparisonDetail {
+  comparable: boolean
+  common_definition: Record<string, unknown>
+  incomparable_reasons: string[]
+  target: {
+    annualized_return: number
+    max_drawdown: number
+  }
+  rows: BacktestComparisonRow[]
+  stability_matrix: {
+    position_counts: number[]
+    drawdown_threshold_offsets: number[]
+    target_volatilities: number[]
+    main_parameters: {
+      top_n: number | null
+      target_volatility: number
+    }
+  }
+}
+
 export const quantResearchApi = {
   getStrategy: () => ApiClient.get<StrategyDefinition>('/api/quant-research/strategy'),
   getStrategies: () => ApiClient.get<StrategyDefinition[]>('/api/quant-research/strategies'),
@@ -177,16 +224,26 @@ export const quantResearchApi = {
   cancelResearchRun: (runId: string) =>
     ApiClient.post<ResearchRunDetail>(`/api/quant-research/research-runs/${runId}/cancel`),
   listBacktests: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail[]>> =>
-    ApiClient.get<BacktestRunDetail[]>(`/api/quant-research/research-runs/${researchRunId}/backtests`),
+    ApiClient.get<BacktestRunDetail[]>(
+      `/api/quant-research/research-runs/${researchRunId}/backtests`
+    ),
   createBacktest: (researchRunId: string): Promise<ApiResponse<BacktestRunDetail>> =>
-    ApiClient.post<BacktestRunDetail>('/api/quant-research/backtests', {
-      research_run_id: researchRunId
-    }, {
-      retryCount: 0,
-      showLoading: false
-    }),
+    ApiClient.post<BacktestRunDetail>(
+      '/api/quant-research/backtests',
+      {
+        research_run_id: researchRunId
+      },
+      {
+        retryCount: 0,
+        showLoading: false
+      }
+    ),
   getBacktest: (backtestId: string): Promise<ApiResponse<BacktestRunDetail>> =>
     ApiClient.get<BacktestRunDetail>(`/api/quant-research/backtests/${backtestId}`),
+  compareBacktests: (backtestIds: string[]): Promise<ApiResponse<BacktestComparisonDetail>> =>
+    ApiClient.post<BacktestComparisonDetail>('/api/quant-research/backtests/compare', {
+      backtest_ids: backtestIds
+    }),
   getSnapshotDates: (strategyVersion: string, dataVersion: string) =>
     ApiClient.get<{ signal_dates: string[] }>('/api/quant-research/snapshot-dates', {
       strategy_version: strategyVersion,
