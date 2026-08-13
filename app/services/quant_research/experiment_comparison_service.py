@@ -47,7 +47,7 @@ class ExperimentComparisonService:
         self.backtests = database[self.collection_name]
 
     async def compare(self, backtest_ids: list[str]) -> dict:
-        if len(set(backtest_ids)) < 2:
+        if len(backtest_ids) < 2 or len(set(backtest_ids)) != len(backtest_ids):
             raise ValueError("at_least_two_backtests_required")
         documents = await self.backtests.find(
             {"backtest_id": {"$in": backtest_ids}}, {"_id": 0}

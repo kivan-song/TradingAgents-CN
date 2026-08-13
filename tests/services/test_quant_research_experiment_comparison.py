@@ -20,6 +20,23 @@ def test_compare_rejects_duplicate_backtest_ids_as_one_backtest():
         raise AssertionError("duplicate IDs must not satisfy the two-backtest requirement")
 
 
+def test_compare_rejects_duplicate_backtest_ids_among_distinct_ids():
+    service = ExperimentComparisonService(
+        {
+            "quant_research_backtests": _Backtests(
+                [_backtest("baseline", "baseline"), _backtest("combined", "combined_risk")]
+            )
+        }
+    )
+
+    try:
+        asyncio.run(service.compare(["baseline", "combined", "baseline"]))
+    except ValueError as error:
+        assert str(error) == "at_least_two_backtests_required"
+    else:
+        raise AssertionError("duplicate IDs must be rejected even with distinct IDs")
+
+
 def test_compare_reports_every_definition_difference_and_masks_non_common_values():
     baseline = _backtest("baseline", "baseline")
     changed = _backtest(
