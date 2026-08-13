@@ -506,6 +506,148 @@ def test_v3_backtest_rejects_invalid_persisted_snapshot():
         )
 
 
+def test_v3_backtest_uses_cash_or_previous_target_for_missing_snapshots():
+    """缺数日期必须保留为现金或沿用有效组合，并记录完整诊断。"""
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": SnapshotsCollection(
+                [
+                    {
+                        "experiment_id": "experiment-1",
+                        "signal_trade_date": "2021-11-12",
+                        "symbol": "000001.SZ",
+                        "rank": 1,
+                        "industry": "银行",
+                        "factor_scores": {"volatility_60d": 0.20},
+                    }
+                ]
+            ),
+            "quant_research_backtests": None,
+        }
+    )
+
+    targets, _rules, data_gaps = asyncio.run(
+        service._load_defensive_targets(
+            "experiment-1",
+            [
+                {"signal_date": "2021-08-13"},
+                {"signal_date": "2021-11-05"},
+                {"signal_date": "2021-11-12"},
+                {"signal_date": "2021-11-19"},
+            ],
+            [{"signal_date": "2021-08-13", "reason": "no_eligible_candidates"}],
+        )
+    )
+
+    assert targets[date(2021, 8, 13)] == {}
+    assert targets[date(2021, 11, 5)] == {}
+    assert targets[date(2021, 11, 12)]
+    assert targets[date(2021, 11, 19)] == targets[date(2021, 11, 12)]
+    assert data_gaps == [
+        {
+            "signal_date": "2021-08-13",
+            "reason": "no_eligible_candidates",
+            "snapshot_exclusions": {},
+            "universe_exclusions": {},
+        },
+        {
+            "signal_date": "2021-11-05",
+            "reason": "snapshot_missing",
+            "snapshot_exclusions": {},
+            "universe_exclusions": {},
+        },
+        {
+            "signal_date": "2021-11-19",
+            "reason": "snapshot_missing",
+            "snapshot_exclusions": {},
+            "universe_exclusions": {},
+        },
+    ]
+
+
+def test_v3_backtest_result_includes_missing_snapshot_diagnostics(monkeypatch):
+    """防守回测结果必须公开缺口、有效信号和覆盖率统计。"""
+    definition = {
+        "strategy_id": "a_share_defensive_multifactor_v3",
+        "start_date": "2021-08-01",
+        "end_date": "2021-11-30",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": RunsCollection(
+                {
+                    "run_id": "v3-gap-run",
+                    "experiment_id": "experiment-1",
+                    "definition_hash": "definition-1",
+                    "definition": definition,
+                    "plans": [
+                        {"signal_date": "2021-08-13"},
+                        {"signal_date": "2021-11-05"},
+                        {"signal_date": "2021-11-12"},
+                        {"signal_date": "2021-11-19"},
+                    ],
+                    "data_unavailable_signal_dates": [
+                        {
+                            "signal_date": "2021-08-13",
+                            "reason": "no_eligible_candidates",
+                            "snapshot_exclusions": {"停牌": 2},
+                            "universe_exclusions": {"上市天数": 1},
+                        }
+                    ],
+                }
+            ),
+            "quant_research_factor_snapshots": SnapshotsCollection(
+                [
+                    {
+                        "experiment_id": "experiment-1",
+                        "signal_trade_date": "2021-11-12",
+                        "symbol": "000001.SZ",
+                        "rank": 1,
+                        "industry": "银行",
+                        "factor_scores": {"volatility_60d": 0.20},
+                    }
+                ]
+            ),
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def load_market_data(_start_date, _end_date, require_qfq_close=False):
+        assert require_qfq_close is False
+        return [date(2021, 11, 15)], {date(2021, 11, 15): {}}, {"status": "verified"}
+
+    class CapturingBacktestService:
+        def run(self, *_args):
+            return {"metrics": {}}
+
+    monkeypatch.setattr(service, "_load_market_data", load_market_data)
+    monkeypatch.setattr(backtest_run_module, "BacktestService", CapturingBacktestService)
+
+    result = asyncio.run(service._run_unlocked("v3-gap-run"))
+
+    assert result["data_gaps"][0] == {
+        "signal_date": "2021-08-13",
+        "reason": "no_eligible_candidates",
+        "snapshot_exclusions": {"停牌": 2},
+        "universe_exclusions": {"上市天数": 1},
+    }
+    assert result["effective_signal_dates"] == ["2021-11-12"]
+    assert result["signal_date_count"] == 4
+    assert result["effective_signal_count"] == 1
+    assert result["data_coverage"] == 0.25
+    assert result["warmup_days"] == 91
+
+
 def test_total_return_backtest_requires_qfq_close_and_uses_definition_versions(monkeypatch):
     """总收益口径缺少前复权收盘价必须拒绝，且结果版本须继承定义。"""
     definition = {
@@ -1034,6 +1176,12 @@ def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypat
             "corporate_action_adjustments": [
                 {"code": "600000", "adjustment": 12.34}
             ],
+            "data_gaps": [{"signal_date": "2021-08-13", "reason": "snapshot_missing"}],
+            "effective_signal_dates": ["2021-11-12"],
+            "signal_date_count": 4,
+            "effective_signal_count": 1,
+            "data_coverage": 0.25,
+            "warmup_days": 91,
         }
 
     monkeypatch.setattr(service, "_run_unlocked", completed_backtest)
@@ -1054,6 +1202,14 @@ def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypat
     assert backtests.updates[-1]["$set"]["corporate_action_adjustments"] == [
         {"code": "600000", "adjustment": 12.34}
     ]
+    assert backtests.updates[-1]["$set"]["data_gaps"] == [
+        {"signal_date": "2021-08-13", "reason": "snapshot_missing"}
+    ]
+    assert backtests.updates[-1]["$set"]["effective_signal_dates"] == ["2021-11-12"]
+    assert backtests.updates[-1]["$set"]["signal_date_count"] == 4
+    assert backtests.updates[-1]["$set"]["effective_signal_count"] == 1
+    assert backtests.updates[-1]["$set"]["data_coverage"] == 0.25
+    assert backtests.updates[-1]["$set"]["warmup_days"] == 91
     assert backtests.updates[-1]["$set"]["finished_at"].tzinfo == timezone.utc
     assert backtests.task["backtest_id"] == "backtest-1"
 

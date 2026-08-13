@@ -188,6 +188,12 @@ class BacktestRunService:
                 "execution_rules_version",
                 "target_portfolios",
                 "portfolio_rules",
+                "data_gaps",
+                "effective_signal_dates",
+                "signal_date_count",
+                "effective_signal_count",
+                "data_coverage",
+                "warmup_days",
             )
             await self.backtests.update_one(
                 {"backtest_id": backtest_id},
@@ -265,8 +271,14 @@ class BacktestRunService:
             raise ValueError("experiment_definition_missing")
         portfolio_rules = None
         if definition.get("strategy_id") == "a_share_defensive_multifactor_v3":
-            rebalance_targets, portfolio_rules = await self._load_defensive_targets(
-                experiment["experiment_id"], plans
+            (
+                rebalance_targets,
+                portfolio_rules,
+                data_gaps,
+            ) = await self._load_defensive_targets(
+                experiment["experiment_id"],
+                plans,
+                research_run.get("data_unavailable_signal_dates"),
             )
         else:
             rebalance_targets = await self._load_targets(
@@ -339,11 +351,35 @@ class BacktestRunService:
         if benchmark_version is not None:
             document["benchmark_version"] = benchmark_version
         if portfolio_rules is not None:
+            signal_dates = [self._as_date(plan["signal_date"]) for plan in plans]
+            gap_dates = {
+                self._as_date(item["signal_date"])
+                for item in data_gaps
+            }
+            effective_signal_dates = [
+                signal_date for signal_date in signal_dates if signal_date not in gap_dates
+            ]
             document["target_portfolios"] = {
                 signal_date.isoformat(): dict(weights)
                 for signal_date, weights in rebalance_targets.items()
             }
             document["portfolio_rules"] = portfolio_rules
+            document["data_gaps"] = data_gaps
+            document["effective_signal_dates"] = [
+                signal_date.isoformat() for signal_date in effective_signal_dates
+            ]
+            document["signal_date_count"] = len(signal_dates)
+            document["effective_signal_count"] = len(effective_signal_dates)
+            document["data_coverage"] = (
+                len(effective_signal_dates) / len(signal_dates)
+                if signal_dates
+                else 0.0
+            )
+            document["warmup_days"] = (
+                (effective_signal_dates[0] - signal_dates[0]).days
+                if effective_signal_dates
+                else 0
+            )
         return document
 
     async def _load_verified_benchmark(self, trading_days: list[date]) -> list[dict]:
@@ -410,10 +446,23 @@ class BacktestRunService:
         return targets
 
     async def _load_defensive_targets(
-        self, experiment_id: str, plans: list[dict]
-    ) -> tuple[dict[date, dict[str, float]], dict[str, float | int | str]]:
+        self,
+        experiment_id: str,
+        plans: list[dict],
+        data_unavailable_signal_dates: list[dict] | None = None,
+    ) -> tuple[
+        dict[date, dict[str, float]],
+        dict[str, float | int | str],
+        list[dict[str, Any]],
+    ]:
         constraints, rule_summary = self._defensive_portfolio_rules()
         targets: dict[date, dict[str, float]] = {}
+        data_gaps: list[dict[str, Any]] = []
+        unavailable_by_date = {
+            str(item.get("signal_date")): item
+            for item in data_unavailable_signal_dates or []
+            if isinstance(item, dict) and item.get("signal_date")
+        }
         current_codes: set[str] = set()
         for plan in plans:
             signal_date = self._as_date(plan["signal_date"])
@@ -432,7 +481,21 @@ class BacktestRunService:
                 },
             ).sort("rank", 1).to_list(None)
             if not rows:
-                raise ValueError(f"defensive_snapshot_missing:{signal_date.isoformat()}")
+                diagnostic = unavailable_by_date.get(signal_date.isoformat(), {})
+                data_gaps.append(
+                    {
+                        "signal_date": signal_date.isoformat(),
+                        "reason": diagnostic.get("reason", "snapshot_missing"),
+                        "snapshot_exclusions": dict(
+                            diagnostic.get("snapshot_exclusions", {})
+                        ),
+                        "universe_exclusions": dict(
+                            diagnostic.get("universe_exclusions", {})
+                        ),
+                    }
+                )
+                targets[signal_date] = dict(targets[max(targets)]) if targets else {}
+                continue
             ranked = [
                 self._defensive_snapshot_security(row, signal_date)
                 for row in rows
@@ -441,7 +504,7 @@ class BacktestRunService:
                 ranked, current_codes, constraints
             )
             current_codes = set(targets[signal_date])
-        return targets, rule_summary
+        return targets, rule_summary, data_gaps
 
     @staticmethod
     def _defensive_portfolio_rules() -> tuple[PortfolioConstraints, dict[str, float | int | str]]:
