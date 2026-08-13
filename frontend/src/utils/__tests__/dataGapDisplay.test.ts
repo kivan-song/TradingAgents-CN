@@ -40,5 +40,24 @@ describe('formatDataGapSummary', () => {
     expect(
       formatDataGapSummary({ effective_signal_dates: ['2021-11-12'], signal_date_count: Number.NaN })
     ).toEqual({ gapCount: 0, coverage: '-', firstEffectiveDate: '2021-11-12' })
+    expect(
+      formatDataGapSummary({ effective_signal_dates: ['2021-11-12'], signal_date_count: Infinity })
+    ).toEqual({ gapCount: 0, coverage: '-', firstEffectiveDate: '2021-11-12' })
+    expect(
+      formatDataGapSummary({ effective_signal_dates: ['2021-11-12'], signal_date_count: -1 })
+    ).toEqual({ gapCount: 0, coverage: '-', firstEffectiveDate: '2021-11-12' })
+  })
+
+  it('忽略空白或异常的有效信号日期', () => {
+    expect(
+      formatDataGapSummary({
+        effective_signal_dates: ['', '  ', null, '2021-11-12'],
+        signal_date_count: 2
+      })
+    ).toEqual({
+      gapCount: 0,
+      coverage: '50.00%',
+      firstEffectiveDate: '2021-11-12'
+    })
   })
 })

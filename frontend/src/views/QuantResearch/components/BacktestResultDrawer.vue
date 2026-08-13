@@ -185,7 +185,10 @@ const metricGroups = computed(() => buildBacktestMetricGroups(props.result?.metr
 const dataGapSummary = computed(() => formatDataGapSummary(props.result ?? {}))
 const effectiveSignalDates = computed(() =>
   Array.isArray(props.result?.effective_signal_dates)
-    ? props.result.effective_signal_dates.filter((date): date is string => typeof date === 'string')
+    ? props.result.effective_signal_dates
+        .filter((date): date is string => typeof date === 'string')
+        .map(date => date.trim())
+        .filter(Boolean)
     : []
 )
 const effectiveSignalDateRange = computed(() => {
@@ -197,7 +200,7 @@ const dataGapDetails = computed(() =>
 )
 const dataGapDescription = computed(() =>
   dataGapDetails.value
-    .map(item => `${displayValue(item.signal_date)}：${displayValue(item.reason)}`)
+    .map(item => `${displayValue(item.signal_date)}：${formatDataGapReason(item.reason)}`)
     .join('；') || '暂无可用缺口详情'
 )
 const riskLevelDurations = computed(() =>
@@ -218,6 +221,14 @@ const formatBlockedRiskExitReason = (reason: string) =>
       missing_or_invalid_raw_open: '缺失或无效的原始开盘价'
     }) as Record<string, string>
   )[reason] || reason
+
+const formatDataGapReason = (reason: string | undefined) =>
+  (
+    {
+      no_eligible_candidates: '无可用候选',
+      snapshot_missing: '缺少因子快照'
+    } as Record<string, string>
+  )[reason || ''] || '数据不可用'
 
 const openComparison = async () => {
   comparisonVisible.value = true

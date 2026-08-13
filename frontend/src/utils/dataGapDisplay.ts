@@ -5,7 +5,12 @@ export interface DataGapSummaryInput {
 }
 
 const getEffectiveSignalDates = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((date): date is string => typeof date === 'string') : []
+  Array.isArray(value)
+    ? value
+        .filter((date): date is string => typeof date === 'string')
+        .map(date => date.trim())
+        .filter(Boolean)
+    : []
 
 export const formatDataGapSummary = (input: DataGapSummaryInput = {}) => {
   const effectiveSignalDates = getEffectiveSignalDates(input.effective_signal_dates)

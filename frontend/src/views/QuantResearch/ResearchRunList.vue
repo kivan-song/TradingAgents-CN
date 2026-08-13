@@ -141,10 +141,10 @@ const runForm = ref<ResearchRunRequest>({
 
 const strategyPositionLimit = computed(() => strategy.value?.top_n ?? runForm.value.top_n)
 const canCreateRun = computed(() => Boolean(status.value?.ready && runForm.value.start_date && runForm.value.end_date && runForm.value.start_date <= runForm.value.end_date))
-const statusLabel = (value: ResearchRunStatus) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]
+const statusLabel = (value: ResearchRunStatus) => ({ queued: '排队中', running: '运行中', partial_success: '部分成功', data_unavailable: '数据不可用', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[value]
 const statusTagType = (value: ResearchRunStatus): 'success' | 'warning' | 'info' | 'danger' => {
   if (value === 'succeeded') return 'success'
-  if (value === 'partial_success') return 'warning'
+  if (value === 'partial_success' || value === 'data_unavailable') return 'warning'
   if (value === 'failed') return 'danger'
   return 'info'
 }

@@ -45,3 +45,26 @@ frontend\node_modules\.bin\vitest.cmd run src/utils/__tests__/dataGapDisplay.tes
 曾执行本地 `vue-tsc --noEmit`，发现任务范围外的既有 `frontend/src/stores/auth.ts` 存在 9 处 `ElMessage` 未声明错误；初次检查还显示列表页未兼容新增状态，已将该状态兼容范围收敛到本任务详情页。根据用户指示，未等待本地 Vite 构建完成，也未启动 Docker frontend build；后续由统一重建验证。
 
 已执行 `git diff --check`，退出码为 0。
+
+## 审查修复轮次
+
+### 修改内容
+
+- 将 `data_unavailable` 纳入共享 `ResearchRunStatus` 联合类型；研究详情和研究列表均显示“数据不可用”警告标签。
+- 回测抽屉的缺口原因改为中文展示：`no_eligible_candidates` 映射为“无可用候选”，`snapshot_missing` 映射为“缺少因子快照”，其余值统一显示“数据不可用”。
+- `formatDataGapSummary` 现在会去除日期两端空白并过滤空字符串、空白字符串和非字符串值，覆盖率仅以留下的有效日期计算。
+- 测试补充空白/异常日期、`Infinity` 和负数分母的安全降级断言。
+
+### 本轮验证
+
+```powershell
+frontend\node_modules\.bin\vitest.cmd run src/utils/__tests__/dataGapDisplay.test.ts
+```
+
+实际输出摘要：1 个测试文件通过，4 个测试通过，退出码为 0。
+
+```powershell
+docker compose -p tradingagents-feature --env-file 'D:\songqiwang\trading\TradingAgents-CN\.env' -f docker-compose.hub.nginx.yml -f 'D:\songqiwang\trading\TradingAgents-CN-fork\docker-compose.local.yml' run --rm --no-deps -v "${taskRoot}:/app" frontend sh -lc "cd /app/frontend && yarn vitest run src/utils/__tests__/dataGapDisplay.test.ts"
+```
+
+实际输出摘要：Docker 容器创建成功，但仍在测试启动前失败，错误为 `sh: yarn: not found`；另有缺少 `BAIDU_API_KEY`、`BAIDU_SECRET_KEY` 和 compose `version` 已废弃的环境警告。本轮未修改容器镜像或后端配置。

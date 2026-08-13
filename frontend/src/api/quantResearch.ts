@@ -5,6 +5,7 @@ export type ResearchRunStatus =
   | 'queued'
   | 'running'
   | 'partial_success'
+  | 'data_unavailable'
   | 'succeeded'
   | 'failed'
   | 'cancelled'
@@ -67,7 +68,7 @@ export interface ResearchRunDetail {
   data_version: string
   research_source: 'tushare'
   frequency: RebalanceFrequency
-  status: ResearchRunStatus | 'data_unavailable'
+  status: ResearchRunStatus
   stage: ResearchRunStage
   start_date: string
   end_date: string
