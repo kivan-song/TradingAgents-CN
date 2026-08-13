@@ -30,6 +30,7 @@ class ResearchRunStatus(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    DATA_UNAVAILABLE = "data_unavailable"
 
 
 class BacktestRunStatus(str, Enum):
@@ -99,6 +100,7 @@ class ResearchRunDetail(BaseModel):
     heartbeat_at: datetime | None = None
     error_summary: str | None = None
     universe_mode: str = "transitional"
+    data_unavailable_signal_dates: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class BacktestMetrics(BaseModel):

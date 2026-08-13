@@ -29,7 +29,10 @@ class ResearchRunRecord(dict):
         if name == "completed_dates":
             name = "completed_signal_dates"
         try:
-            return self[name]
+            value = self[name]
+            if name == "status" and isinstance(value, str):
+                return ResearchRunStatus(value)
+            return value
         except KeyError as error:
             raise AttributeError(name) from error
 
@@ -195,6 +198,7 @@ class ResearchRunService:
             "checkpoints": {},
             "cancel_requested": False,
             "failed_signal_dates": [],
+            "data_unavailable_signal_dates": [],
         }
         experiment = ExperimentService().create(
             {
@@ -278,6 +282,18 @@ class ResearchRunService:
                     if parameter_count >= 2
                     else score_snapshot(universe)
                 )
+                if not scored:
+                    await self._save_checkpoint(
+                        run_id,
+                        signal_key,
+                        {
+                            "status": ResearchRunStatus.DATA_UNAVAILABLE.value,
+                            "reason": "no_eligible_candidates",
+                            "snapshot_exclusions": dict(snapshot_exclusions),
+                            "universe_exclusions": dict(universe_exclusions),
+                        },
+                    )
+                    continue
                 await self._update_progress(
                     run_id, ResearchRunStage.WRITING_SNAPSHOTS, signal_date
                 )
@@ -410,12 +426,23 @@ class ResearchRunService:
             for key, item in checkpoints.items()
             if item.get("status") == "failed"
         ]
+        data_unavailable = [
+            {
+                "signal_date": key,
+                "reason": item.get("reason", "no_eligible_candidates"),
+                "snapshot_exclusions": dict(item.get("snapshot_exclusions", {})),
+                "universe_exclusions": dict(item.get("universe_exclusions", {})),
+            }
+            for key, item in checkpoints.items()
+            if item.get("status") == ResearchRunStatus.DATA_UNAVAILABLE.value
+        ]
         await self.repository.update_run(
             run_id,
             {
                 "checkpoints": checkpoints,
                 "completed_signal_dates": completed,
                 "failed_signal_dates": failed,
+                "data_unavailable_signal_dates": data_unavailable,
                 "heartbeat_at": self._now(),
             },
         )
@@ -438,9 +465,13 @@ class ResearchRunService:
             item.get("status") == "completed" for item in checkpoints.values()
         )
         failed = sum(item.get("status") == "failed" for item in checkpoints.values())
-        if failed == 0:
+        data_unavailable = any(
+            item.get("status") == ResearchRunStatus.DATA_UNAVAILABLE.value
+            for item in checkpoints.values()
+        )
+        if failed == 0 and not data_unavailable:
             status = ResearchRunStatus.SUCCEEDED
-        elif completed:
+        elif completed or data_unavailable:
             status = ResearchRunStatus.PARTIAL_SUCCESS
         else:
             status = ResearchRunStatus.FAILED

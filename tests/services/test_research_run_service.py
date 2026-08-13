@@ -179,13 +179,22 @@ class FakeSnapshotService:
                     "suspended": False,
                 }
             ],
-            {},
+            {"missing_required_data": 2} if signal_date == date(2024, 1, 31) else {},
         )
 
 
 class FakeUniverseService:
     def build(self, securities, signal_date):
-        return list(securities), {}
+        return list(securities), {"listing_age": 1} if signal_date == date(2024, 1, 31) else {}
+
+
+class EmptyScoringService:
+    def __init__(self):
+        self.calls = 0
+
+    def score_snapshot(self, securities):
+        self.calls += 1
+        return [] if self.calls == 1 else FakeScoringService().score_snapshot(securities)
 
 
 class FakeScoringService:
@@ -243,6 +252,45 @@ def make_service(*, now=None, failing_dates=None):
         run_id_factory=lambda: "run-001",
     )
     return service, repository, snapshot_service, scheduler_service
+
+
+def test_空评分日期记录数据缺口诊断并返回部分成功():
+    async def scenario():
+        repository = FakeRepository()
+        snapshot_service = FakeSnapshotService()
+        scheduler_service = FakeSchedulerService()
+        service = ResearchRunService(
+            calendar_service=FakeCalendarService(make_plans()),
+            repository=repository,
+            snapshot_service=snapshot_service,
+            universe_service=FakeUniverseService(),
+            scoring_service=EmptyScoringService(),
+            scheduler_service=scheduler_service,
+            run_id_factory=lambda: "run-001",
+        )
+        run = await service.submit(make_request())
+
+        await service.execute(run.run_id)
+
+        result = await service.get(run.run_id)
+        assert result.status.value == "partial_success"
+        assert result.data_unavailable_signal_dates == [
+            {
+                "signal_date": "2024-01-31",
+                "reason": "no_eligible_candidates",
+                "snapshot_exclusions": {"missing_required_data": 2},
+                "universe_exclusions": {"listing_age": 1},
+            }
+        ]
+        assert result.checkpoints["2024-01-31"] == {
+            "status": "data_unavailable",
+            "reason": "no_eligible_candidates",
+            "snapshot_exclusions": {"missing_required_data": 2},
+            "universe_exclusions": {"listing_age": 1},
+        }
+        assert result.checkpoints["2024-02-29"]["status"] == "completed"
+
+    asyncio.run(scenario())
 
 
 def test_submit_persists_all_plans_and_schedules_only_run_id():

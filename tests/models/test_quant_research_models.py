@@ -69,6 +69,7 @@ def test_研究运行状态枚举包含约定值():
         "succeeded",
         "failed",
         "cancelled",
+        "data_unavailable",
     }
 
 
@@ -107,6 +108,7 @@ def test_运行详情和因子快照保留复现与进度字段():
     assert detail.current_signal_date is None
     assert detail.frequency is RebalanceFrequency.WEEKLY
     assert detail.universe_mode == "transitional"
+    assert detail.data_unavailable_signal_dates == []
     assert snapshot.research_source == "tushare"
     assert snapshot.frequency is RebalanceFrequency.WEEKLY
     assert snapshot.universe_mode == "transitional"
