@@ -115,6 +115,149 @@ def test_daily_risk_exit_blocks_invalid_open_without_non_finite_equity(invalid_o
     assert all(isfinite(point["equity"]) for point in result["equity_curve"])
 
 
+def test_risk_reduction_sells_held_stock_when_missing_candidate_open_defers_selection(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "volatility_exposure",
+        lambda *_args, **_kwargs: RiskDecision(1.0, "volatility_target"),
+    )
+    monkeypatch.setattr(
+        backtest_module,
+        "market_exposure",
+        lambda closes: RiskDecision(
+            1.0 if len(closes) <= 120 else 0.6,
+            "market_normal" if len(closes) <= 120 else "market_cautious",
+        ),
+    )
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date.update(
+        {
+            date(2024, 1, 3): {"close": 100.0},
+            date(2024, 1, 4): {"close": 100.0},
+            date(2024, 1, 5): {"close": 100.0},
+        }
+    )
+    prices = {
+        session: {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}}
+        for session in sessions
+    }
+    prices[date(2024, 1, 5)]["000002"] = {
+        "raw_open": 10.0,
+        "raw_close": 10.0,
+        "qfq_close": 10.0,
+    }
+
+    result = BacktestService().run(
+        trading_days=sessions,
+        rebalance_targets={
+            date(2024, 1, 1): {"000001": 1.0},
+            date(2024, 1, 2): {"000002": 1.0},
+        },
+        prices_by_date=prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    assert [
+        fill
+        for fill in result["fills"]
+        if fill["execution_date"] == date(2024, 1, 4)
+    ] == [
+        {
+            "side": "sell",
+            "code": "000001",
+            "quantity": 10_000,
+            "price": 10.0,
+            "reason": "risk_reduction",
+            "cost": 0.0,
+            "execution_date": date(2024, 1, 4),
+        }
+    ]
+    assert result["positions"] == {"000002": 6_000}
+    assert result["blocked_risk_exits"] == []
+    assert result["exposure_curve"][2]["exposure"] == 0.6
+
+
+def _all_visible_float_values_are_finite(value):
+    if isinstance(value, float):
+        return isfinite(value)
+    if isinstance(value, dict):
+        return all(_all_visible_float_values_are_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return all(_all_visible_float_values_are_finite(item) for item in value)
+    return True
+
+
+@pytest.mark.parametrize("corporate_action_mode", ["unadjusted_raw_price", "qfq_total_return_chain_v1"])
+def test_backtest_rejects_huge_finite_open_sell_without_non_finite_visible_values(
+    corporate_action_mode,
+):
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+        rebalance_targets={date(2024, 1, 1): ["000001"], date(2024, 1, 2): []},
+        prices_by_date={
+            date(2024, 1, 2): {
+                "000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}
+            },
+            date(2024, 1, 3): {
+                "000001": {"raw_open": 1e308, "raw_close": 10.0, "qfq_close": 10.0}
+            },
+        },
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        corporate_action_mode=corporate_action_mode,
+    )
+
+    assert result["positions"] == {"000001": 10_000}
+    assert result["cash"] == 0.0
+    assert result["rejections"][-1] == {
+        "code": "000001",
+        "reason": "invalid_trade_notional",
+        "execution_date": date(2024, 1, 3),
+    }
+    assert all(fill["side"] == "buy" for fill in result["fills"])
+    assert _all_visible_float_values_are_finite(result)
+
+
+def test_risk_reduction_rejects_huge_finite_open_without_non_finite_visible_values():
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date.update(
+        {
+            date(2024, 1, 3): {"close": 90.0},
+            date(2024, 1, 4): {"close": 110.0},
+        }
+    )
+    prices = {
+        date(2024, 1, 2): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 3): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 4): {"000001": {"raw_open": 1e308, "raw_close": 10.0, "qfq_close": 10.0}},
+    }
+
+    result = BacktestService().run(
+        trading_days=sessions,
+        rebalance_targets={date(2024, 1, 1): {"000001": 1.0}},
+        prices_by_date=prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    assert result["positions"] == {"000001": 3_000}
+    assert result["rejections"][-1] == {
+        "code": "000001",
+        "reason": "invalid_trade_notional",
+        "execution_date": date(2024, 1, 4),
+    }
+    assert result["blocked_risk_exits"][-1]["reason"] == "order_rejected:invalid_trade_notional"
+    assert result["exposure_curve"][-1]["exposure"] == 0.0
+    assert _all_visible_float_values_are_finite(result)
+
+
 def test_blocked_risk_exit_retries_reduction_before_any_recovery(monkeypatch):
     monkeypatch.setattr(
         backtest_module,
@@ -244,6 +387,22 @@ def test_transaction_cost_uses_minimum_commission_and_sell_stamp_duty():
 
     assert BacktestService.transaction_cost("buy", 10_000, rules) == 5.0
     assert BacktestService.transaction_cost("sell", 10_000, rules) == 10.0
+
+
+def test_order_execution_rejects_overflowing_cost_without_non_finite_cash_or_fill():
+    result = BacktestService().execute_orders(
+        cash=0.0,
+        positions={"000001": 1_000},
+        orders=[{"side": "sell", "code": "000001", "quantity": 1_000, "price": 10.0}],
+        cost_rules={"rate": 1e308, "min": 0.0, "stamp_duty_rate": 0.0},
+    )
+
+    assert result == {
+        "cash": 0.0,
+        "positions": {"000001": 1_000},
+        "fills": [],
+        "rejections": [{"code": "000001", "reason": "invalid_trade_cost"}],
+    }
 
 
 def test_order_execution_sells_first_and_rejects_buy_without_cash_after_costs():

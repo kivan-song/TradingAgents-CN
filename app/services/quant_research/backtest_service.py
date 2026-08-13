@@ -262,37 +262,66 @@ class BacktestService:
                     for code in sorted(required_codes)
                     if not self._has_valid_raw_price(daily_prices, code, "raw_open")
                 ]
-                if missing_open_codes:
-                    if risk_change and pending_risk_exposure < applied_risk_exposure:
-                        for code in missing_open_codes:
-                            if code not in positions:
-                                continue
-                            blocked_risk_exits.append(
-                                {
-                                    "code": code,
-                                    "trade_date": session,
-                                    "reason": "missing_or_invalid_raw_open",
-                                    "unfilled_notional": round(
-                                        position_measurement_values.get(code, 0.0), 2
-                                    ),
-                                }
-                            )
-                            blocked_risk_exit_latched = True
+                risk_reduction = (
+                    risk_change and pending_risk_exposure < applied_risk_exposure
+                )
+                missing_held_open_codes = [
+                    code for code in missing_open_codes if code in positions
+                ]
+                if missing_open_codes and risk_reduction:
+                    for code in missing_held_open_codes:
+                        blocked_risk_exits.append(
+                            {
+                                "code": code,
+                                "trade_date": session,
+                                "reason": "missing_or_invalid_raw_open",
+                                "unfilled_notional": round(
+                                    position_measurement_values.get(code, 0.0), 2
+                                ),
+                            }
+                        )
+                        blocked_risk_exit_latched = True
+                    execution_target = {
+                        code: weight
+                        for code, weight in target.items()
+                        if code in positions
+                        and self._has_valid_raw_price(daily_prices, code, "raw_open")
+                    }
+                    execution_codes = {
+                        code
+                        for code in positions
+                        if self._has_valid_raw_price(daily_prices, code, "raw_open")
+                    }
+                elif missing_open_codes:
+                    execution_target = None
+                    execution_codes = set()
                 else:
+                    execution_target = target
+                    execution_codes = required_codes
+
+                if execution_target is not None and execution_codes:
                     execution_prices = {
                         code: self._required_raw_price(daily_prices, code, "raw_open")
-                        for code in sorted(required_codes)
+                        for code in sorted(execution_codes)
                     }
                     portfolio_value = cash + sum(
                         quantity * execution_prices[code]
                         for code, quantity in positions.items()
+                        if code in execution_prices
                     )
                     orders = self.build_rebalance_orders(
-                        positions, target, execution_prices, portfolio_value
+                        {
+                            code: quantity
+                            for code, quantity in positions.items()
+                            if code in execution_prices
+                        },
+                        execution_target,
+                        execution_prices,
+                        portfolio_value,
                     )
                     order_reason = (
                         "risk_reduction"
-                        if risk_change and pending_risk_exposure < applied_risk_exposure
+                        if risk_reduction
                         else "risk_recovery"
                         if risk_change
                         else "selection_rebalance"
@@ -322,7 +351,7 @@ class BacktestService:
                     rejections.extend(
                         [{**rejection, "execution_date": session} for rejection in session_rejections]
                     )
-                    if risk_change and pending_risk_exposure < applied_risk_exposure:
+                    if risk_reduction:
                         filled_sells = {
                             (fill["code"], fill["quantity"])
                             for fill in session_fills
@@ -339,16 +368,22 @@ class BacktestService:
                                     "code": order["code"],
                                     "trade_date": session,
                                     "reason": f"order_rejected:{rejection_reason_by_code.get(order['code'], 'unknown')}",
-                                    "unfilled_notional": round(order["quantity"] * order["price"], 2),
+                                    "unfilled_notional": round(
+                                        self._finite_order_notional_or_measurement_value(
+                                            order,
+                                            position_measurement_values.get(order["code"], 0.0),
+                                        ),
+                                        2,
+                                    ),
                                 }
                             )
                             blocked_risk_exit_latched = True
                     if not session_rejections:
-                        completed_risk_reduction = (
-                            risk_change and pending_risk_exposure < applied_risk_exposure
-                        )
-                        applied_risk_exposure = pending_risk_exposure
-                        selection_due = False
+                        completed_risk_reduction = risk_reduction and not missing_held_open_codes
+                        if not risk_reduction or completed_risk_reduction:
+                            applied_risk_exposure = pending_risk_exposure
+                        if not missing_open_codes:
+                            selection_due = False
                         if completed_risk_reduction:
                             blocked_risk_exit_latched = False
 
@@ -700,22 +735,71 @@ class BacktestService:
 
     @staticmethod
     def target_quantity(target_value: float, execution_price: float) -> int:
-        if execution_price <= 0:
+        try:
+            normalized_target_value = float(target_value)
+            normalized_execution_price = float(execution_price)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("target_value and execution_price must be finite") from error
+        if (
+            isinstance(target_value, bool)
+            or isinstance(execution_price, bool)
+            or not isfinite(normalized_target_value)
+            or normalized_target_value < 0
+            or not isfinite(normalized_execution_price)
+            or normalized_execution_price <= 0
+        ):
+            raise ValueError("target_value and execution_price must be finite")
+        shares = normalized_target_value / normalized_execution_price
+        if not isfinite(shares) or shares < 0:
+            raise ValueError("target_quantity must be finite")
+        if normalized_execution_price <= 0:
             raise ValueError("execution_price must be positive")
-        return int(target_value // execution_price // 100) * 100
+        return int(shares // 100) * 100
 
     @staticmethod
     def transaction_cost(side: str, notional: float, rules: dict[str, float]) -> float:
         if side not in {"buy", "sell"}:
             raise ValueError("side must be buy or sell")
-        if notional < 0:
-            raise ValueError("notional must not be negative")
+        try:
+            normalized_notional = float(notional)
+            rate = float(rules.get("rate", 0.0))
+            minimum = float(rules.get("min", 0.0))
+            stamp_duty_rate = float(rules.get("stamp_duty_rate", 0.0))
+        except (AttributeError, TypeError, ValueError, OverflowError) as error:
+            raise ValueError("invalid_trade_cost") from error
+        if (
+            isinstance(notional, bool)
+            or not all(
+                isfinite(value) and value >= 0
+                for value in (normalized_notional, rate, minimum, stamp_duty_rate)
+            )
+        ):
+            raise ValueError("invalid_trade_cost")
         commission = max(
-            notional * rules.get("rate", 0.0), rules.get("min", 0.0)
+            normalized_notional * rate, minimum
         )
         if side == "sell":
-            commission += notional * rules.get("stamp_duty_rate", 0.0)
-        return round(commission, 2)
+            commission += normalized_notional * stamp_duty_rate
+        if not isfinite(commission):
+            raise ValueError("invalid_trade_cost")
+        cost = round(commission, 2)
+        if not isfinite(cost):
+            raise ValueError("invalid_trade_cost")
+        return cost
+
+    @staticmethod
+    def _finite_order_notional_or_measurement_value(order: dict, measurement_value: float) -> float:
+        try:
+            notional = int(order["quantity"]) * float(order["price"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            notional = float("nan")
+        if isfinite(notional) and notional >= 0:
+            return notional
+        try:
+            fallback = float(measurement_value)
+        except (TypeError, ValueError, OverflowError):
+            fallback = 0.0
+        return fallback if isfinite(fallback) and fallback >= 0 else 0.0
 
     def execute_orders(
         self,
@@ -736,21 +820,62 @@ class BacktestService:
             code = order["code"]
             quantity = order["quantity"]
             price = order["price"]
-            notional = quantity * price
-            cost = self.transaction_cost(side, notional, cost_rules)
+            if (
+                isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity <= 0
+            ):
+                rejections.append({"code": code, "reason": "invalid_order_quantity"})
+                continue
+            try:
+                normalized_price = float(price)
+            except (TypeError, ValueError, OverflowError):
+                rejections.append({"code": code, "reason": "invalid_trade_notional"})
+                continue
+            try:
+                notional = quantity * normalized_price
+            except OverflowError:
+                rejections.append({"code": code, "reason": "invalid_trade_notional"})
+                continue
+            if (
+                isinstance(price, bool)
+                or not isfinite(normalized_price)
+                or normalized_price <= 0
+                or not isfinite(notional)
+                or notional < 0
+            ):
+                rejections.append({"code": code, "reason": "invalid_trade_notional"})
+                continue
+            try:
+                cost = self.transaction_cost(side, notional, cost_rules)
+            except ValueError:
+                rejections.append({"code": code, "reason": "invalid_trade_cost"})
+                continue
+            cash_change = notional + cost
+            if not isfinite(cash_change):
+                rejections.append({"code": code, "reason": "invalid_trade_cash"})
+                continue
             if side == "sell":
                 if updated_positions.get(code, 0) < quantity:
                     rejections.append({"code": code, "reason": "insufficient_position"})
                     continue
+                next_cash = round(updated_cash + notional - cost, 2)
+                if not isfinite(next_cash):
+                    rejections.append({"code": code, "reason": "invalid_trade_cash"})
+                    continue
                 updated_positions[code] -= quantity
                 if updated_positions[code] == 0:
                     del updated_positions[code]
-                updated_cash = round(updated_cash + notional - cost, 2)
+                updated_cash = next_cash
             elif side == "buy":
-                if updated_cash < notional + cost:
+                if updated_cash < cash_change:
                     rejections.append({"code": code, "reason": "insufficient_cash"})
                     continue
-                updated_cash = round(updated_cash - notional - cost, 2)
+                next_cash = round(updated_cash - cash_change, 2)
+                if not isfinite(next_cash):
+                    rejections.append({"code": code, "reason": "invalid_trade_cash"})
+                    continue
+                updated_cash = next_cash
                 updated_positions[code] = updated_positions.get(code, 0) + quantity
             else:
                 raise ValueError("side must be buy or sell")
