@@ -628,18 +628,20 @@ class BacktestService:
         value = daily_prices.get(code, {}).get(field)
         try:
             price = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             price = 0.0
-        if price <= 0:
+        if isinstance(value, bool) or not isfinite(price) or price <= 0:
             raise ValueError(f"missing_or_invalid_{field}:{code}")
         return price
 
     @staticmethod
     def _has_valid_raw_price(daily_prices: dict[str, dict], code: str, field: str) -> bool:
+        value = daily_prices.get(code, {}).get(field)
         try:
-            return float(daily_prices.get(code, {}).get(field)) > 0
-        except (TypeError, ValueError):
+            price = float(value)
+        except (TypeError, ValueError, OverflowError):
             return False
+        return not isinstance(value, bool) and isfinite(price) and price > 0
 
     @staticmethod
     def _required_qfq_close(daily_prices: dict[str, dict], code: str) -> float:

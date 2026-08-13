@@ -1,4 +1,5 @@
 from datetime import date
+from math import isfinite
 
 import pytest
 
@@ -81,6 +82,37 @@ def test_daily_risk_exit_records_blocked_open_and_prevents_guard_recovery():
         }
     ]
     assert result["risk_decisions"][-1]["drawdown"]["reason"] != "drawdown_recovery"
+
+
+@pytest.mark.parametrize("invalid_open", [float("inf"), float("nan"), float("-inf"), True])
+def test_daily_risk_exit_blocks_invalid_open_without_non_finite_equity(invalid_open):
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    benchmark_by_date = _benchmark_history_until(date(2024, 1, 2), 100.0)
+    benchmark_by_date.update(
+        {
+            date(2024, 1, 3): {"close": 90.0},
+            date(2024, 1, 4): {"close": 110.0},
+        }
+    )
+    prices = {
+        date(2024, 1, 2): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 3): {"000001": {"raw_open": 10.0, "raw_close": 10.0, "qfq_close": 10.0}},
+        date(2024, 1, 4): {"000001": {"raw_open": invalid_open, "raw_close": 10.0, "qfq_close": 10.0}},
+    }
+
+    result = BacktestService().run(
+        trading_days=sessions,
+        rebalance_targets={date(2024, 1, 1): {"000001": 1.0}},
+        prices_by_date=prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date=benchmark_by_date,
+        risk_config={"enabled": True},
+    )
+
+    assert result["blocked_risk_exits"][0]["reason"] == "missing_or_invalid_raw_open"
+    assert result["risk_decisions"][-1]["drawdown"]["reason"] != "drawdown_recovery"
+    assert all(isfinite(point["equity"]) for point in result["equity_curve"])
 
 
 def test_blocked_risk_exit_retries_reduction_before_any_recovery(monkeypatch):
@@ -481,6 +513,26 @@ def test_backtest_rejects_missing_raw_execution_or_valuation_price():
             trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
             rebalance_targets={date(2024, 1, 2): ["000001"]},
             prices_by_date={date(2024, 1, 3): {"000001": {"qfq_open": 10.0}}},
+            initial_cash=10_000.0,
+            cost_rules={},
+        )
+
+
+@pytest.mark.parametrize("invalid_open", [float("inf"), float("nan"), float("-inf"), True])
+def test_backtest_rejects_invalid_raw_open_at_regular_execution(invalid_open):
+    with pytest.raises(ValueError, match="missing_or_invalid_raw_open:000001"):
+        BacktestService().run(
+            trading_days=[date(2024, 1, 2), date(2024, 1, 3)],
+            rebalance_targets={date(2024, 1, 2): ["000001"]},
+            prices_by_date={
+                date(2024, 1, 3): {
+                    "000001": {
+                        "raw_open": invalid_open,
+                        "raw_close": 10.0,
+                        "qfq_close": 10.0,
+                    }
+                }
+            },
             initial_cash=10_000.0,
             cost_rules={},
         )
