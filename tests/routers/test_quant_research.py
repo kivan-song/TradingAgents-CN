@@ -5,12 +5,18 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.quant_research import ResearchRunRequest, SnapshotPreviewRequest
-from app.models.quant_research import BacktestRunListResponse, BacktestRunResponse
+from app.models.quant_research import (
+    BacktestCompareRequest,
+    BacktestComparisonResponse,
+    BacktestRunListResponse,
+    BacktestRunResponse,
+)
 from app.services.quant_research.backtest_run_service import BacktestTaskAlreadyActiveError
 from app.routers.quant_research import (
     BacktestRunRequest,
     cancel_research_run,
     create_backtest,
+    compare_backtests,
     create_research_run,
     get_research_run,
     list_research_runs,
@@ -144,6 +150,34 @@ def test_backtest_routes_expose_ok_envelopes_with_the_backtest_contract():
     assert routes["/quant-research/backtests"].response_model is BacktestRunResponse
     assert routes["/quant-research/research-runs/{run_id}/backtests"].response_model is BacktestRunListResponse
     assert routes["/quant-research/backtests/{backtest_id}"].response_model is BacktestRunResponse
+    assert routes["/quant-research/backtests/compare"].response_model is BacktestComparisonResponse
+
+
+def test_compare_backtests_returns_comparison_envelope_and_preserves_not_found_contract(monkeypatch):
+    class FakeComparisonService:
+        async def compare(self, backtest_ids):
+            if "missing" in backtest_ids:
+                raise KeyError("backtest_not_found")
+            return {"comparable": True, "rows": [{"backtest_id": "baseline"}]}
+
+    monkeypatch.setattr(
+        quant_research_router,
+        "_experiment_comparison_service",
+        lambda: FakeComparisonService(),
+    )
+
+    response = asyncio.run(
+        compare_backtests(BacktestCompareRequest(backtest_ids=["baseline", "combined"]), {"id": "user-1"})
+    )
+    assert response["success"] is True
+    assert response["data"]["rows"][0]["backtest_id"] == "baseline"
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            compare_backtests(BacktestCompareRequest(backtest_ids=["baseline", "missing"]), {"id": "user-1"})
+        )
+    assert error.value.status_code == 404
+    assert error.value.detail == "'backtest_not_found'"
 
 
 def test_create_backtest_conflict_returns_active_backtest_id(monkeypatch):

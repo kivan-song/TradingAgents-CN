@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 from app.core.response import ok
 from app.models.quant_research import (
+    BacktestCompareRequest,
+    BacktestComparisonResponse,
     BacktestRunListResponse,
     BacktestRunResponse,
     ResearchRunRequest,
@@ -19,6 +21,9 @@ from app.services.quant_research.backtest_run_service import (
     BacktestAlreadyRunningError,
     BacktestRunService,
     BacktestTaskAlreadyActiveError,
+)
+from app.services.quant_research.experiment_comparison_service import (
+    ExperimentComparisonService,
 )
 from app.services.quant_research.research_run_service import (
     ResearchRunService,
@@ -50,14 +55,16 @@ class BacktestRunRequest(BaseModel):
     research_run_id: str = Field(min_length=1)
 
 
-class BacktestCompareRequest(BaseModel):
-    backtest_ids: list[str] = Field(min_length=2, max_length=10)
-
-
 def _backtest_service() -> BacktestRunService:
     from app.core.database import get_mongo_db
 
     return BacktestRunService(get_mongo_db())
+
+
+def _experiment_comparison_service() -> ExperimentComparisonService:
+    from app.core.database import get_mongo_db
+
+    return ExperimentComparisonService(get_mongo_db())
 
 
 def _start_backtest_job(backtest_id: str) -> None:
@@ -338,12 +345,12 @@ async def get_backtest(backtest_id: str, user: dict = Depends(get_current_user))
     return ok(result)
 
 
-@router.post("/backtests/compare")
+@router.post("/backtests/compare", response_model=BacktestComparisonResponse)
 async def compare_backtests(
     request: BacktestCompareRequest, user: dict = Depends(get_current_user)
 ):
     try:
-        return ok(await _backtest_service().compare(request.backtest_ids))
+        return ok(await _experiment_comparison_service().compare(request.backtest_ids))
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:

@@ -182,6 +182,39 @@ class BacktestRunListResponse(BaseModel):
     timestamp: datetime
 
 
+class BacktestCompareRequest(BaseModel):
+    backtest_ids: list[str] = Field(min_length=2, max_length=10)
+
+
+class BacktestComparisonRow(BaseModel):
+    backtest_id: str
+    experiment_group: str | None = None
+    annualized_return: float | None = None
+    max_drawdown: float | None = None
+    sharpe_ratio: float | None = None
+    calmar_ratio: float | None = None
+    turnover: float | None = None
+    transaction_cost: float | None = None
+    average_exposure: float | None = None
+    meets_both_targets: bool
+
+
+class BacktestComparisonDetail(BaseModel):
+    comparable: bool
+    common_definition: dict[str, Any]
+    incomparable_reasons: list[str]
+    target: dict[str, float]
+    rows: list[BacktestComparisonRow]
+    stability_matrix: dict[str, Any]
+
+
+class BacktestComparisonResponse(BaseModel):
+    success: bool
+    data: BacktestComparisonDetail
+    message: str
+    timestamp: datetime
+
+
 class FactorSnapshotResponse(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
