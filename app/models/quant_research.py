@@ -145,6 +145,7 @@ class BacktestRunDetail(BaseModel):
     progress_percent: int = Field(default=0, ge=0, le=100)
     created_at: datetime | None = None
     started_at: datetime | None = None
+    heartbeat_at: datetime | None = None
     finished_at: datetime | None = None
     error_summary: str | None = None
     metrics: BacktestMetrics | None = None

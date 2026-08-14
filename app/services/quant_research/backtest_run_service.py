@@ -11,8 +11,15 @@ import math
 from typing import Any
 from uuid import uuid4
 
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import (
+    AutoReconnect,
+    ConnectionFailure,
+    DuplicateKeyError,
+    ServerSelectionTimeoutError,
+)
 
+from app.core.async_retry import async_retry
+from app.core.config import settings
 from app.core.database import get_redis_client
 from app.core.redis_client import RedisService
 from app.services.quant_research.backtest_service import BacktestService
@@ -67,13 +74,88 @@ class BacktestRunService:
     backtest_lock_timeout = 3600
     cost_rules = {"rate": 0.0003, "min": 5.0, "stamp_duty_rate": 0.0005}
 
-    def __init__(self, database: Any, redis_service: RedisService | None = None):
+    def __init__(
+        self,
+        database: Any,
+        redis_service: RedisService | None = None,
+        *,
+        mongo_retry_attempts: int | None = None,
+        mongo_retry_backoff_seconds: float | None = None,
+        stale_timeout_seconds: int | None = None,
+        heartbeat_interval_seconds: float | None = None,
+    ):
         self.database = database
         self.redis_service = redis_service
         self.backtests = database[self.collection_name]
         self.runs = database["quant_research_runs"]
         self.snapshots = database["quant_research_factor_snapshots"]
         self.quotes = database["stock_daily_quotes"]
+        self.mongo_retry_attempts = (
+            settings.MONGO_RETRY_ATTEMPTS
+            if mongo_retry_attempts is None
+            else mongo_retry_attempts
+        )
+        self.mongo_retry_backoff_seconds = (
+            settings.MONGO_RETRY_BACKOFF_SECONDS
+            if mongo_retry_backoff_seconds is None
+            else mongo_retry_backoff_seconds
+        )
+        self.stale_timeout_seconds = (
+            settings.BACKTEST_STALE_TIMEOUT_SECONDS
+            if stale_timeout_seconds is None
+            else stale_timeout_seconds
+        )
+        self.heartbeat_interval_seconds = (
+            settings.BACKTEST_HEARTBEAT_INTERVAL_SECONDS
+            if heartbeat_interval_seconds is None
+            else heartbeat_interval_seconds
+        )
+
+    async def _retry_mongo(self, operation, operation_name: str):
+        return await async_retry(
+            operation=operation,
+            retryable_exceptions=(
+                ServerSelectionTimeoutError,
+                AutoReconnect,
+                ConnectionFailure,
+            ),
+            max_attempts=self.mongo_retry_attempts,
+            initial_delay_seconds=self.mongo_retry_backoff_seconds,
+            operation_name=operation_name,
+        )
+
+    async def _update_backtest(self, backtest_id: str, fields: dict[str, Any]) -> None:
+        await self._retry_mongo(
+            lambda: self.backtests.update_one(
+                {"backtest_id": backtest_id}, {"$set": fields}
+            ),
+            "更新回测状态",
+        )
+
+    async def recover_stale_backtests(self, now: datetime | None = None) -> None:
+        recovered_at = now or datetime.now(timezone.utc)
+        cutoff = recovered_at - timedelta(seconds=self.stale_timeout_seconds)
+        await self._retry_mongo(
+            lambda: self.backtests.update_many(
+                {
+                    "status": "running",
+                    "finished_at": None,
+                    "$or": [
+                        {"heartbeat_at": {"$ne": None, "$lt": cutoff}},
+                        {"heartbeat_at": None, "started_at": {"$lt": cutoff}},
+                    ],
+                },
+                {
+                    "$set": {
+                        "status": "failed",
+                        "stage": "failed",
+                        "finished_at": recovered_at,
+                        "error_summary": "stale_backtest_recovered",
+                    }
+                },
+            ),
+            "回收超时回测",
+        )
 
     async def create_task(self, research_run_id: str) -> dict:
         research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
@@ -151,29 +233,28 @@ class BacktestRunService:
             )
             if not lock_value:
                 raise BacktestAlreadyRunningError(research_run_id)
-            await self.backtests.update_one(
-                {"backtest_id": backtest_id},
+            await self._update_backtest(
+                backtest_id,
                 {
-                    "$set": {
-                        "status": "running",
-                        "stage": "loading_market_data",
-                        "progress_percent": 5,
-                        "started_at": datetime.now(timezone.utc),
-                        "error_summary": None,
-                    }
+                    "status": "running",
+                    "stage": "loading_market_data",
+                    "progress_percent": 5,
+                    "started_at": datetime.now(timezone.utc),
+                    "error_summary": None,
                 },
             )
-            await self.backtests.update_one(
-                {"backtest_id": backtest_id},
+            await self._update_backtest(
+                backtest_id,
                 {
-                    "$set": {
-                        "status": "running",
-                        "stage": "computing_backtest",
-                        "progress_percent": 60,
-                    }
+                    "status": "running",
+                    "stage": "computing_backtest",
+                    "progress_percent": 60,
                 },
             )
-            result = await self._run_unlocked(research_run_id)
+            result = await self._retry_mongo(
+                lambda: self._run_unlocked(research_run_id),
+                "计算回测结果",
+            )
             result_fields = (
                 "metrics",
                 "equity_curve",
@@ -195,36 +276,43 @@ class BacktestRunService:
                 "data_coverage",
                 "warmup_days",
             )
-            await self.backtests.update_one(
-                {"backtest_id": backtest_id},
+            await self._update_backtest(
+                backtest_id,
                 {
-                    "$set": {
-                        "status": "succeeded",
-                        "stage": "completed",
-                        "progress_percent": 100,
-                        "finished_at": datetime.now(timezone.utc),
-                        "error_summary": None,
-                        **{
-                            field: result[field]
-                            for field in result_fields
-                            if field in result
-                        },
-                    }
+                    "status": "succeeded",
+                    "stage": "completed",
+                    "progress_percent": 100,
+                    "finished_at": datetime.now(timezone.utc),
+                    "error_summary": None,
+                    **{
+                        field: result[field]
+                        for field in result_fields
+                        if field in result
+                    },
                 },
             )
         except Exception as error:
-            logger.exception("策略研究回测任务执行失败: %s", backtest_id)
-            await self.backtests.update_one(
-                {"backtest_id": backtest_id},
-                {
-                    "$set": {
+            logger.exception(
+                "策略研究回测任务执行失败: backtest_id=%s exception_type=%s",
+                backtest_id,
+                type(error).__name__,
+            )
+            try:
+                await self._update_backtest(
+                    backtest_id,
+                    {
                         "status": "failed",
                         "stage": "failed",
                         "finished_at": datetime.now(timezone.utc),
                         "error_summary": f"{type(error).__name__}: {error}",
-                    }
-                },
-            )
+                    },
+                )
+            except Exception as update_error:
+                logger.error(
+                    "回测失败状态回写失败: backtest_id=%s exception_type=%s",
+                    backtest_id,
+                    type(update_error).__name__,
+                )
         finally:
             if lock_value:
                 try:
