@@ -45,8 +45,6 @@ class Settings(BaseSettings):
     # MongoDB超时参数（毫秒）- 用于处理大量历史数据
     MONGO_CONNECT_TIMEOUT_MS: int = Field(default=30000)  # 连接超时：30秒（原为10秒）
     MONGO_SOCKET_TIMEOUT_MS: int = Field(default=60000)   # 套接字超时：60秒（原为20秒）
-    MONGO_SERVER_SELECTION_TIMEOUT_MS: int = Field(default=5000)  # 服务器选择超时：5秒
-
     MONGO_SERVER_SELECTION_TIMEOUT_MS: int = Field(default=30000)
     MONGO_RETRY_ATTEMPTS: int = Field(default=4)
     MONGO_RETRY_BACKOFF_SECONDS: float = Field(default=1.0)

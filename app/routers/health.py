@@ -42,7 +42,7 @@ async def readyz(response: Response):
     """Kubernetes就绪检查"""
     dependencies = await get_database_health()
     ready = all(
-        dependencies[name]["status"] == "healthy"
+        dependencies.get(name, {}).get("status") == "healthy"
         for name in ("mongodb", "redis")
     )
     if not ready:

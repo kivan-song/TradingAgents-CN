@@ -100,3 +100,43 @@ def test_同步MongoDB客户端启用读写重试(monkeypatch):
 
     assert captured["retryReads"] is True
     assert captured["retryWrites"] is True
+
+
+def test_就绪检查在缺失Redis状态时返回服务不可用(monkeypatch):
+    async def 缺失Redis状态的数据库状态():
+        return {
+            "mongodb": {"status": "healthy", "details": {"ping": {"ok": 1}}},
+        }
+
+    monkeypatch.setattr(health, "get_database_health", 缺失Redis状态的数据库状态)
+    response = Response()
+
+    result = asyncio.run(health.readyz(response))
+
+    assert response.status_code == 503
+    assert result == {
+        "ready": False,
+        "dependencies": {
+            "mongodb": {"status": "healthy", "details": {"ping": {"ok": 1}}},
+        },
+    }
+
+
+def test_就绪检查在缺失MongoDB状态时返回服务不可用(monkeypatch):
+    async def 缺失MongoDB状态的数据库状态():
+        return {
+            "redis": {"status": "healthy", "details": {"ping": True}},
+        }
+
+    monkeypatch.setattr(health, "get_database_health", 缺失MongoDB状态的数据库状态)
+    response = Response()
+
+    result = asyncio.run(health.readyz(response))
+
+    assert response.status_code == 503
+    assert result == {
+        "ready": False,
+        "dependencies": {
+            "redis": {"status": "healthy", "details": {"ping": True}},
+        },
+    }
