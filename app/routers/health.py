@@ -1,6 +1,8 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 import time
 from pathlib import Path
+
+from app.core.database import get_database_health
 
 router = APIRouter()
 
@@ -36,6 +38,14 @@ async def healthz():
     return {"status": "ok"}
 
 @router.get("/readyz")
-async def readyz():
+async def readyz(response: Response):
     """Kubernetes就绪检查"""
-    return {"ready": True}
+    dependencies = await get_database_health()
+    ready = all(
+        dependencies[name]["status"] == "healthy"
+        for name in ("mongodb", "redis")
+    )
+    if not ready:
+        response.status_code = 503
+
+    return {"ready": ready, "dependencies": dependencies}

@@ -46,6 +46,8 @@ class DatabaseManager:
             # 创建MongoDB客户端，配置连接池
             self.mongo_client = AsyncIOMotorClient(
                 settings.MONGO_URI,
+                retryReads=True,
+                retryWrites=True,
                 maxPoolSize=settings.MONGO_MAX_CONNECTIONS,
                 minPoolSize=settings.MONGO_MIN_CONNECTIONS,
                 maxIdleTimeMS=30000,  # 30秒空闲超时
@@ -476,7 +478,9 @@ def get_mongo_db_sync() -> Database:
             maxPoolSize=settings.MONGO_MAX_CONNECTIONS,
             minPoolSize=settings.MONGO_MIN_CONNECTIONS,
             maxIdleTimeMS=30000,
-            serverSelectionTimeoutMS=5000
+            serverSelectionTimeoutMS=settings.MONGO_SERVER_SELECTION_TIMEOUT_MS,
+            retryReads=True,
+            retryWrites=True,
         )
 
     _sync_mongo_db = _sync_mongo_client[settings.MONGO_DB]
