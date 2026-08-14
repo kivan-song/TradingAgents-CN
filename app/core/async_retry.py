@@ -18,6 +18,8 @@ async def async_retry(
     """执行异步操作，并仅对指定的连接类异常进行重试。"""
     if max_attempts < 1:
         raise ValueError("尝试次数必须至少为 1")
+    if initial_delay_seconds < 0:
+        raise ValueError("初始延迟不能小于 0")
 
     for attempt in range(max_attempts):
         try:

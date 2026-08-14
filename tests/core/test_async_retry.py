@@ -74,3 +74,12 @@ async def test_尝试次数小于一时抛出中文参数错误():
 
     with pytest.raises(ValueError, match="尝试次数"):
         await async_retry(假操作, (ConnectionFailure,), 0, 1, "测试操作")
+
+
+@pytest.mark.asyncio
+async def test_初始延迟小于零时抛出中文参数错误():
+    async def 假操作():
+        return "成功"
+
+    with pytest.raises(ValueError, match="初始延迟"):
+        await async_retry(假操作, (ConnectionFailure,), 1, -1, "测试操作")
