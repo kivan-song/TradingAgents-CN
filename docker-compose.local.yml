@@ -1,0 +1,42 @@
+services:
+  backend:
+    image: kivan-song/tradingagents-backend:feature-local
+    container_name: tradingagents-feature-backend
+    env_file: !override
+      - D:/songqiwang/trading/TradingAgents-CN/.env
+    environment:
+      MONGODB_DATABASE_SCOPE: explicit
+      ALLOW_SHARED_DB_IN_DEBUG: "true"
+      MONGO_SERVER_SELECTION_TIMEOUT_MS: "30000"
+
+  frontend:
+    image: kivan-song/tradingagents-frontend:feature-local
+    container_name: tradingagents-feature-frontend
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:80"]
+
+  nginx:
+    image: kivan-song/tradingagents-frontend:feature-local
+    container_name: tradingagents-feature-nginx
+    ports: !override
+      - "8080:80"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:80/health"]
+
+  mongodb:
+    container_name: tradingagents-feature-mongodb
+    ports: !override
+      - "27018:27017"
+
+  redis:
+    container_name: tradingagents-feature-redis
+    ports: !override
+      - "6380:6379"
+
+volumes:
+  tradingagents_mongodb_data: !override
+    name: tradingagents_feature_mongodb_data
+    external: true
+  tradingagents_redis_data: !override
+    name: tradingagents_feature_redis_data
+    external: true
