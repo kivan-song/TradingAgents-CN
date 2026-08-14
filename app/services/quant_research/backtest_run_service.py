@@ -132,6 +132,30 @@ class BacktestRunService:
             "更新回测状态",
         )
 
+    async def _heartbeat(self, backtest_id: str) -> None:
+        while True:
+            try:
+                await asyncio.sleep(self.heartbeat_interval_seconds)
+                await self._retry_mongo(
+                    lambda: self.backtests.update_one(
+                        {
+                            "backtest_id": backtest_id,
+                            "status": "running",
+                            "finished_at": None,
+                        },
+                        {"$set": {"heartbeat_at": datetime.now(timezone.utc)}},
+                    ),
+                    "更新回测心跳",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.error(
+                    "回测心跳更新失败: backtest_id=%s exception_type=%s",
+                    backtest_id,
+                    type(error).__name__,
+                )
+
     async def recover_stale_backtests(self, now: datetime | None = None) -> None:
         recovered_at = now or datetime.now(timezone.utc)
         cutoff = recovered_at - timedelta(seconds=self.stale_timeout_seconds)
@@ -158,7 +182,13 @@ class BacktestRunService:
         )
 
     async def create_task(self, research_run_id: str) -> dict:
-        research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
+        await self.recover_stale_backtests()
+        research_run = await self._retry_mongo(
+            lambda: self.runs.find_one(
+                {"run_id": research_run_id}, {"_id": 0}
+            ),
+            "查询研究运行",
+        )
         if research_run is None:
             raise KeyError("research_run_not_found")
         definition = research_run.get("definition")
@@ -205,16 +235,27 @@ class BacktestRunService:
             },
         }
         try:
-            await self.backtests.insert_one(document)
+            await self._retry_mongo(
+                lambda: self.backtests.insert_one(document),
+                "创建回测任务",
+            )
         except DuplicateKeyError as error:
             raise BacktestTaskAlreadyActiveError(research_run_id) from error
         document.pop("_id", None)
         return document
 
     async def list_for_research_run(self, research_run_id: str) -> list[dict]:
-        documents = await self.backtests.find(
-            {"research_run_id": research_run_id}, {"_id": 0}
-        ).sort("created_at", -1).to_list(None)
+        await self.recover_stale_backtests()
+
+        async def load_documents():
+            return await self.backtests.find(
+                {"research_run_id": research_run_id}, {"_id": 0}
+            ).sort("created_at", -1).to_list(None)
+
+        documents = await self._retry_mongo(
+            load_documents,
+            "查询研究运行的回测任务",
+        )
         return [dict(document) for document in documents]
 
     async def execute(self, backtest_id: str) -> None:
@@ -226,6 +267,7 @@ class BacktestRunService:
         lock_key = f"{self.backtest_lock_prefix}:{research_run_id}"
         redis_service = self.redis_service or RedisService(get_redis_client())
         lock_value = None
+        heartbeat_task = None
 
         try:
             lock_value = await redis_service.acquire_lock(
@@ -242,6 +284,10 @@ class BacktestRunService:
                     "started_at": datetime.now(timezone.utc),
                     "error_summary": None,
                 },
+            )
+            heartbeat_task = asyncio.create_task(
+                self._heartbeat(backtest_id),
+                name=f"backtest-heartbeat:{backtest_id}",
             )
             await self._update_backtest(
                 backtest_id,
@@ -314,6 +360,12 @@ class BacktestRunService:
                     type(update_error).__name__,
                 )
         finally:
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
             if lock_value:
                 try:
                     await redis_service.release_lock(lock_key, lock_value)
@@ -330,7 +382,10 @@ class BacktestRunService:
             raise BacktestAlreadyRunningError(research_run_id)
 
         try:
-            return await self._run_unlocked(research_run_id)
+            return await self._retry_mongo(
+                lambda: self._run_unlocked(research_run_id),
+                "计算回测结果",
+            )
         finally:
             try:
                 await redis_service.release_lock(lock_key, lock_value)
@@ -512,13 +567,27 @@ class BacktestRunService:
         }
 
     async def get(self, backtest_id: str) -> dict | None:
-        document = await self.backtests.find_one({"backtest_id": backtest_id}, {"_id": 0})
+        document = await self._retry_mongo(
+            lambda: self.backtests.find_one(
+                {"backtest_id": backtest_id}, {"_id": 0}
+            ),
+            "查询回测任务",
+        )
         return dict(document) if document else None
 
     async def compare(self, backtest_ids: list[str]) -> list[dict]:
         if len(backtest_ids) < 2:
             raise ValueError("at_least_two_backtests_required")
-        documents = await self.backtests.find({"backtest_id": {"$in": backtest_ids}}, {"_id": 0}).to_list(None)
+
+        async def load_documents():
+            return await self.backtests.find(
+                {"backtest_id": {"$in": backtest_ids}}, {"_id": 0}
+            ).to_list(None)
+
+        documents = await self._retry_mongo(
+            load_documents,
+            "查询待比较回测",
+        )
         if len(documents) != len(set(backtest_ids)):
             raise KeyError("backtest_not_found")
         experiment_service = ExperimentService()

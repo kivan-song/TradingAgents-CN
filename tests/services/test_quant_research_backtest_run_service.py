@@ -48,29 +48,56 @@ class LockingRedisService:
         self.lock_value = lock_value
         self.acquire_calls = []
         self.release_calls = []
+        self.pending_tasks_at_release = None
 
     async def acquire_lock(self, key, timeout):
         self.acquire_calls.append((key, timeout))
         return self.lock_value
 
     async def release_lock(self, key, value):
+        current = asyncio.current_task()
+        self.pending_tasks_at_release = [
+            task
+            for task in asyncio.all_tasks()
+            if task is not current and not task.done()
+        ]
         self.release_calls.append((key, value))
 
 
 class RunsCollection:
-    def __init__(self, result=None):
+    def __init__(self, result=None, failures=None, events=None):
         self.result = result
         self.called = False
+        self.failures = list(failures or [])
+        self.find_attempts = 0
+        self.events = events
 
     async def find_one(self, _query, _projection):
         self.called = True
+        self.find_attempts += 1
+        if self.events is not None:
+            self.events.append("run_find")
+        if self.failures:
+            raise self.failures.pop(0)
         return self.result
 
 
 class BacktestsCollection:
-    def __init__(self, rows=None):
+    def __init__(
+        self,
+        rows=None,
+        *,
+        insert_failures=None,
+        list_failures=None,
+        events=None,
+    ):
         self.rows = rows or []
         self.inserted = []
+        self.insert_failures = list(insert_failures or [])
+        self.list_failures = list(list_failures or [])
+        self.insert_attempts = 0
+        self.list_attempts = 0
+        self.events = events
         self.update_many_calls = []
         self.by_id = {
             row["backtest_id"]: row
@@ -79,16 +106,25 @@ class BacktestsCollection:
         }
 
     async def insert_one(self, document):
+        self.insert_attempts += 1
+        if self.events is not None:
+            self.events.append("insert")
+        if self.insert_failures:
+            raise self.insert_failures.pop(0)
         document["_id"] = ObjectId()
         self.inserted.append(document)
 
     def find(self, query, projection):
         assert query == {"research_run_id": "run-1"}
         assert projection == {"_id": 0}
-        self.cursor = BacktestsCursor(self.rows)
+        if self.events is not None:
+            self.events.append("list_find")
+        self.cursor = BacktestsCursor(self.rows, owner=self)
         return self.cursor
 
     async def update_many(self, query, update):
+        if self.events is not None:
+            self.events.append("recover")
         self.update_many_calls.append((query, update))
         for row in self.rows:
             if self._matches(row, query):
@@ -115,8 +151,9 @@ class BacktestsCollection:
 
 
 class BacktestsCursor:
-    def __init__(self, rows):
+    def __init__(self, rows, owner=None):
         self.rows = rows
+        self.owner = owner
         self.sort_args = None
 
     def sort(self, field, direction):
@@ -124,6 +161,10 @@ class BacktestsCursor:
         return self
 
     async def to_list(self, _limit):
+        if self.owner is not None:
+            self.owner.list_attempts += 1
+            if self.owner.list_failures:
+                raise self.owner.list_failures.pop(0)
         return self.rows
 
 
@@ -143,34 +184,67 @@ class ActiveTaskConstrainedBacktestsCollection(BacktestsCollection):
 
 
 class ExecutableBacktestsCollection:
-    def __init__(self, task, update_failures=None):
+    def __init__(self, task, update_failures=None, find_failures=None):
         self.task = dict(task)
         self.updates = []
         self.update_attempts = 0
         self.update_failures = list(update_failures or [])
+        self.find_attempts = 0
+        self.find_failures = list(find_failures or [])
+        self.heartbeat_seen = asyncio.Event()
         self.by_id = {self.task["backtest_id"]: self.task}
 
     async def find_one(self, query, _projection):
         assert query == {"backtest_id": self.task["backtest_id"]}
+        self.find_attempts += 1
+        if self.find_failures:
+            raise self.find_failures.pop(0)
         return dict(self.task)
 
     async def update_one(self, query, update, upsert=False):
-        assert query == {"backtest_id": self.task["backtest_id"]}
+        is_heartbeat = set(update["$set"]) == {"heartbeat_at"}
+        if is_heartbeat:
+            assert query == {
+                "backtest_id": self.task["backtest_id"],
+                "status": "running",
+                "finished_at": None,
+            }
+        else:
+            assert query == {"backtest_id": self.task["backtest_id"]}
         assert upsert is False
         self.update_attempts += 1
         if self.update_failures:
             raise self.update_failures.pop(0)
         self.updates.append(update)
         self.task.update(update["$set"])
+        if is_heartbeat:
+            self.heartbeat_seen.set()
+
+
+class HeartbeatFailingBacktestsCollection(ExecutableBacktestsCollection):
+    def __init__(self, task):
+        super().__init__(task)
+        self.heartbeat_attempts = 0
+        self.heartbeat_exhausted = asyncio.Event()
+
+    async def update_one(self, query, update, upsert=False):
+        if set(update["$set"]) == {"heartbeat_at"}:
+            self.heartbeat_attempts += 1
+            if self.heartbeat_attempts == 4:
+                self.heartbeat_exhausted.set()
+            raise AutoReconnect("mongodb://user:secret@mongo/temporary")
+        await super().update_one(query, update, upsert)
 
 
 class ComparableBacktestsCollection:
-    def __init__(self, rows):
+    def __init__(self, rows, list_failures=None):
         self.rows = rows
+        self.list_failures = list(list_failures or [])
+        self.list_attempts = 0
 
     def find(self, query, _projection):
         assert query == {"backtest_id": {"$in": ["backtest-1", "backtest-2", "backtest-3"]}}
-        return BacktestsCursor(self.rows)
+        return BacktestsCursor(self.rows, owner=self)
 
 
 class SnapshotCursor:
@@ -1208,6 +1282,54 @@ def test_compare_rejects_non_comparable_third_backtest(field, third_value):
         asyncio.run(service.compare(["backtest-1", "backtest-2", "backtest-3"]))
 
 
+def test_compare在连接失败后重试并返回可比较结果():
+    """compare 的游标读取绕过统一重试时，此测试必须失败。"""
+    definition = {
+        "strategy_id": "strategy-v1",
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "frequency": "weekly",
+        "top_n": 10,
+        "initial_cash": 100_000,
+        "universe_mode": "transitional",
+        "execution_rules_version": "raw_open_close_v1",
+        "corporate_action_mode": "unadjusted_raw_price",
+        "data_version": "data-v1",
+    }
+    rows = [
+        {
+            "backtest_id": backtest_id,
+            "definition": definition,
+            "market_data_version": {"version": "v1"},
+        }
+        for backtest_id in ("backtest-1", "backtest-2", "backtest-3")
+    ]
+    backtests = ComparableBacktestsCollection(
+        rows,
+        list_failures=[ServerSelectionTimeoutError("temporary compare failure")],
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        mongo_retry_backoff_seconds=0,
+    )
+
+    result = asyncio.run(
+        service.compare(["backtest-1", "backtest-2", "backtest-3"])
+    )
+
+    assert [item["backtest_id"] for item in result] == [
+        "backtest-1",
+        "backtest-2",
+        "backtest-3",
+    ]
+    assert backtests.list_attempts == 2
+
+
 def test_create_task_rejects_an_existing_active_task():
     backtests = ActiveTaskConstrainedBacktestsCollection(
         [{"backtest_id": "active", "research_run_id": "run-1", "status": "queued"}]
@@ -1266,6 +1388,43 @@ def test_create_task_allows_only_one_concurrent_active_task():
     assert len(backtests.inserted) == 1
 
 
+def test_create_task先回收并重试研究查询和任务插入():
+    """入口漏掉回收或任一 Mongo 操作未重试时，此测试必须失败。"""
+    events = []
+    runs = RunsCollection(
+        {
+            "run_id": "run-1",
+            "definition": {
+                "initial_cash": 100_000,
+                "corporate_action_mode": "unadjusted_raw_price",
+            },
+        },
+        failures=[ServerSelectionTimeoutError("temporary run lookup failure")],
+        events=events,
+    )
+    backtests = BacktestsCollection(
+        insert_failures=[AutoReconnect("temporary insert failure")],
+        events=events,
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": runs,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        mongo_retry_backoff_seconds=0,
+    )
+
+    task = asyncio.run(service.create_task("run-1"))
+
+    assert task["status"] == "queued"
+    assert runs.find_attempts == 2
+    assert backtests.insert_attempts == 2
+    assert events[0] == "recover"
+    assert events.index("recover") < events.index("run_find") < events.index("insert")
+
+
 def test_list_for_research_run_returns_newest_task_first():
     backtests = BacktestsCollection(
         [
@@ -1286,6 +1445,53 @@ def test_list_for_research_run_returns_newest_task_first():
 
     assert [task["backtest_id"] for task in tasks] == ["newest", "oldest"]
     assert backtests.cursor.sort_args == ("created_at", -1)
+
+
+def test_list_for_research_run先回收并重试查询():
+    """列表入口未先回收或游标读取未重试时，此测试必须失败。"""
+    events = []
+    backtests = BacktestsCollection(
+        [{"backtest_id": "backtest-1", "research_run_id": "run-1"}],
+        list_failures=[AutoReconnect("temporary list failure")],
+        events=events,
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        mongo_retry_backoff_seconds=0,
+    )
+
+    tasks = asyncio.run(service.list_for_research_run("run-1"))
+
+    assert [task["backtest_id"] for task in tasks] == ["backtest-1"]
+    assert backtests.list_attempts == 2
+    assert events[0] == "recover"
+
+
+def test_get在连接失败后重试并返回任务():
+    """get 绕过统一重试时，首次连接失败会直接泄漏。"""
+    backtests = ExecutableBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1"},
+        find_failures=[ServerSelectionTimeoutError("temporary get failure")],
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        mongo_retry_backoff_seconds=0,
+    )
+
+    task = asyncio.run(service.get("backtest-1"))
+
+    assert task["research_run_id"] == "run-1"
+    assert backtests.find_attempts == 2
 
 
 def test_execute_marks_task_running_then_succeeded_and_persists_result(monkeypatch):
@@ -1497,6 +1703,80 @@ def test_execute在无副作用计算遇到AutoReconnect后重试并成功(monke
     assert run_calls == 2
     assert backtests.task["status"] == "succeeded"
     assert backtests.task["metrics"] == {"fill_count": 0}
+
+
+def test_execute启动心跳并在释放锁前取消等待():
+    """心跳未启动或锁在心跳停止前释放时，此测试必须失败。"""
+    backtests = ExecutableBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+    )
+    redis_service = LockingRedisService("lock-token")
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        redis_service=redis_service,
+        mongo_retry_backoff_seconds=0,
+        heartbeat_interval_seconds=0,
+    )
+
+    async def completed_after_heartbeat_started(_research_run_id):
+        for _ in range(10):
+            if backtests.heartbeat_seen.is_set():
+                break
+            await asyncio.sleep(0)
+        return {"metrics": {"fill_count": 0}}
+
+    service._run_unlocked = completed_after_heartbeat_started
+
+    asyncio.run(service.execute("backtest-1"))
+
+    heartbeat_updates = [
+        update["$set"] for update in backtests.updates if "heartbeat_at" in update["$set"]
+    ]
+    assert heartbeat_updates
+    assert heartbeat_updates[-1]["heartbeat_at"].tzinfo == timezone.utc
+    assert redis_service.pending_tasks_at_release == []
+
+
+def test_execute心跳连接失败只记录安全日志且主回测成功(caplog):
+    """心跳异常传播、取消主任务或泄露 URI 凭据时，此测试必须失败。"""
+    backtests = HeartbeatFailingBacktestsCollection(
+        {"backtest_id": "backtest-1", "research_run_id": "run-1", "status": "queued"}
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        },
+        redis_service=LockingRedisService("lock-token"),
+        mongo_retry_backoff_seconds=0,
+        heartbeat_interval_seconds=0,
+    )
+
+    async def completed_after_heartbeat_failure(_research_run_id):
+        for _ in range(20):
+            if backtests.heartbeat_exhausted.is_set():
+                break
+            await asyncio.sleep(0)
+        return {"metrics": {"fill_count": 0}}
+
+    service._run_unlocked = completed_after_heartbeat_failure
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(service.execute("backtest-1"))
+
+    assert backtests.heartbeat_attempts == 4
+    assert backtests.task["status"] == "succeeded"
+    assert "回测心跳更新失败" in caplog.text
+    assert "backtest-1" in caplog.text
+    assert "AutoReconnect" in caplog.text
+    assert "secret" not in caplog.text
 
 
 def test_recover_stale_backtests只回收超时运行记录():
@@ -1742,6 +2022,39 @@ def test_backtest_run_releases_lock_when_execution_fails():
     with pytest.raises(KeyError, match="research_run_not_found"):
         asyncio.run(service.run("run-1"))
 
+    assert redis_service.release_calls == [
+        ("quant-research:backtest-lock:run-1", "lock-token")
+    ]
+
+
+def test_backtest_run在无副作用计算连接失败后重试(monkeypatch):
+    """直接 run 路径绕过无副作用计算重试时，此测试必须失败。"""
+    redis_service = LockingRedisService("lock-token")
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        },
+        redis_service=redis_service,
+        mongo_retry_backoff_seconds=0,
+    )
+    run_attempts = 0
+
+    async def eventually_completed(_research_run_id):
+        nonlocal run_attempts
+        run_attempts += 1
+        if run_attempts == 1:
+            raise AutoReconnect("temporary run failure")
+        return {"metrics": {"fill_count": 0}}
+
+    monkeypatch.setattr(service, "_run_unlocked", eventually_completed)
+
+    result = asyncio.run(service.run("run-1"))
+
+    assert result["metrics"]["fill_count"] == 0
+    assert run_attempts == 2
     assert redis_service.release_calls == [
         ("quant-research:backtest-lock:run-1", "lock-token")
     ]
