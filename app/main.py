@@ -26,7 +26,7 @@ import asyncio
 from pathlib import Path
 
 from app.core.config import settings
-from app.core.database import init_db, close_db
+from app.core.database import init_db, close_db, get_mongo_db
 from app.core.logging_config import setup_logging
 from app.routers import auth_db as auth, analysis, screening, queue, sse, health, favorites, config, reports, database, operation_logs, tags, tushare_init, akshare_init, baostock_init, historical_data, multi_period_sync, financial_data, news_data, social_media, internal_messages, usage_statistics, model_capabilities, cache, logs
 from app.routers import sync as sync_router, multi_source_sync
@@ -70,6 +70,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from app.services.quotes_ingestion_service import QuotesIngestionService
 from app.routers import paper as paper_router, quant_research as quant_research_router
+from app.services.quant_research.backtest_run_service import BacktestRunService
 
 
 def get_version() -> str:
@@ -241,6 +242,29 @@ async def lifespan(app: FastAPI):
             logger.warning("已将 %s 个中断的研究运行标记为失败", marked_runs)
     except Exception as e:
         logger.warning("标记中断的研究运行失败（已忽略）：%s", e)
+
+    # 回测任务需要独立于列表接口持续回收，避免数据库瞬断或后端重启后长期停留在 running。
+    backtest_recovery_stop_event = asyncio.Event()
+    backtest_recovery_task: asyncio.Task | None = None
+    try:
+        backtest_recovery_service = BacktestRunService(get_mongo_db())
+        try:
+            await backtest_recovery_service.recover_stale_backtests()
+            logger.info("已完成启动期超时回测回收检查")
+        except Exception as e:
+            logger.warning("启动期超时回测回收失败（后台任务将继续重试）：%s", e)
+        backtest_recovery_task = asyncio.create_task(
+            backtest_recovery_service.run_stale_recovery_loop(
+                backtest_recovery_stop_event,
+            ),
+            name="backtest-stale-recovery",
+        )
+        logger.info(
+            "超时回测后台回收器已启动，周期=%s秒",
+            settings.BACKTEST_RECOVERY_INTERVAL_SECONDS,
+        )
+    except Exception as e:
+        logger.warning("初始化超时回测后台回收器失败（已忽略）：%s", e)
 
     #  配置桥接：将统一配置写入环境变量，供 TradingAgents 核心库使用
     try:
@@ -604,6 +628,15 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         # 关闭时清理
+        backtest_recovery_stop_event.set()
+        if backtest_recovery_task is not None:
+            backtest_recovery_task.cancel()
+            try:
+                await backtest_recovery_task
+            except asyncio.CancelledError:
+                pass
+            logger.info("🛑 超时回测后台回收器已停止")
+
         if scheduler:
             try:
                 scheduler.shutdown(wait=False)

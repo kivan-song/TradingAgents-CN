@@ -181,6 +181,36 @@ class BacktestRunService:
             "回收超时回测",
         )
 
+    async def run_stale_recovery_loop(
+        self,
+        stop_event: asyncio.Event,
+        *,
+        interval_seconds: float | None = None,
+    ) -> None:
+        """持续回收失去心跳的回测，避免故障记录长期停留在运行中。"""
+        interval = (
+            settings.BACKTEST_RECOVERY_INTERVAL_SECONDS
+            if interval_seconds is None
+            else interval_seconds
+        )
+        if interval <= 0:
+            raise ValueError("回测回收间隔必须大于0秒")
+
+        while not stop_event.is_set():
+            try:
+                await self.recover_stale_backtests()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("后台回收超时回测失败，将在下一周期重试")
+
+            if stop_event.is_set():
+                break
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+
     async def create_task(self, research_run_id: str) -> dict:
         await self.recover_stale_backtests()
         research_run = await self._retry_mongo(

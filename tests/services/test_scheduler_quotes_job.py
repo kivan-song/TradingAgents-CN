@@ -10,6 +10,7 @@ def test_scheduler_adds_quotes_job(monkeypatch):
     state = SimpleNamespace(
         ensure_indexes_called=False,
         create_task_called=False,
+        backtest_recovery_called=False,
     )
 
     # Fake QuotesIngestionService used by app.main during startup
@@ -60,8 +61,20 @@ def test_scheduler_adds_quotes_job(monkeypatch):
         async def run_full_sync(self, force: bool = False):
             return None
 
+    class _FakeBacktestRunService:
+        def __init__(self, database):
+            assert database == "fake-database"
+
+        async def recover_stale_backtests(self):
+            state.backtest_recovery_called = True
+
+        async def run_stale_recovery_loop(self, stop_event):
+            return None
+
     monkeypatch.setattr(main_mod, "init_db", _noop_async, raising=True)
     monkeypatch.setattr(main_mod, "close_db", _noop_async, raising=True)
+    monkeypatch.setattr(main_mod, "get_mongo_db", lambda: "fake-database", raising=True)
+    monkeypatch.setattr(main_mod, "BacktestRunService", _FakeBacktestRunService, raising=True)
     monkeypatch.setattr(main_mod, "get_basics_sync_service", lambda: _FakeBasicsService(), raising=True)
 
     # Patch scheduler, quotes service and asyncio.create_task
@@ -89,10 +102,10 @@ def test_scheduler_adds_quotes_job(monkeypatch):
 
     # Ensure ensure_indexes called during startup
     assert state.ensure_indexes_called is True
+    assert state.backtest_recovery_called is True
 
     # Simulate scheduler tick by invoking the stored func
     job_func = job["func"]
     job_func()  # should call asyncio.create_task(...) with our fake
 
     assert state.create_task_called is True
-

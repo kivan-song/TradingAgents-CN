@@ -1860,6 +1860,68 @@ def test_旧记录缺少heartbeat时使用started_at回收():
     )
 
 
+def test_stale_recovery_loop启动立即回收并支持停止():
+    """后台回收器必须启动即检查，收到停止信号后不能继续轮询。"""
+    stop_event = asyncio.Event()
+    calls = []
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def recover_once():
+        calls.append("recover")
+        stop_event.set()
+
+    service.recover_stale_backtests = recover_once
+
+    asyncio.run(
+        service.run_stale_recovery_loop(
+            stop_event,
+            interval_seconds=60,
+        )
+    )
+
+    assert calls == ["recover"]
+
+
+def test_stale_recovery_loop单周期失败后继续重试并记录日志(caplog):
+    """Mongo瞬断不能终止后台回收器，下一周期仍必须执行回收。"""
+    stop_event = asyncio.Event()
+    calls = []
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    async def recover_after_transient_failure():
+        calls.append("recover")
+        if len(calls) == 1:
+            raise AutoReconnect("temporary mongodb outage")
+        stop_event.set()
+
+    service.recover_stale_backtests = recover_after_transient_failure
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(
+            service.run_stale_recovery_loop(
+                stop_event,
+                interval_seconds=0.001,
+            )
+        )
+
+    assert calls == ["recover", "recover"]
+    assert "后台回收超时回测失败" in caplog.text
+
+
 def test_load_market_data_consumes_cursor_in_batches():
     cursor = CursorThatRequiresBatchIteration(
         [

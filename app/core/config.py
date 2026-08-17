@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     MONGO_RETRY_BACKOFF_SECONDS: float = Field(default=1.0)
     BACKTEST_STALE_TIMEOUT_SECONDS: int = Field(default=3600)
     BACKTEST_HEARTBEAT_INTERVAL_SECONDS: int = Field(default=30)
+    BACKTEST_RECOVERY_INTERVAL_SECONDS: int = Field(default=60)
 
     @property
     def MONGO_URI(self) -> str:
