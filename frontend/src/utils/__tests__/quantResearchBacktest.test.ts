@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { getBacktestAutoOpenState, getBacktestRecoveryState } from '../quantResearchBacktest'
+import {
+  getBacktestAutoOpenState,
+  getBacktestRecoveryState,
+  getCurrentBacktestTask
+} from '../quantResearchBacktest'
 
 describe('getBacktestRecoveryState', () => {
   it('优先恢复执行中的任务，而不是最近完成的结果', () => {
@@ -50,5 +54,25 @@ describe('getBacktestRecoveryState', () => {
         new Set()
       )
     ).toEqual({ backtestId: 'running', shouldNotifyCompletion: true })
+  })
+})
+
+describe('getCurrentBacktestTask', () => {
+  it('有活动任务时只选择活动任务作为当前回测', () => {
+    const tasks = [
+      { backtest_id: 'latest', status: 'succeeded' as const, created_at: '2026-08-11T11:00:00Z' },
+      { backtest_id: 'running', status: 'running' as const, created_at: '2026-08-11T10:00:00Z' }
+    ]
+
+    expect(getCurrentBacktestTask(tasks)?.backtest_id).toBe('running')
+  })
+
+  it('没有活动任务时选择最新的一次回测', () => {
+    const tasks = [
+      { backtest_id: 'old', status: 'succeeded' as const, created_at: '2026-08-10T09:00:00Z' },
+      { backtest_id: 'latest', status: 'failed' as const, created_at: '2026-08-11T09:00:00Z' }
+    ]
+
+    expect(getCurrentBacktestTask(tasks)?.backtest_id).toBe('latest')
   })
 })

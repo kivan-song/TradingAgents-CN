@@ -49,8 +49,7 @@
         <el-alert title="成交使用下一交易日原始开盘价；持仓期净值按前复权总收益链计量，不提供逐笔分红流水。历史任务以结果中的口径提示和公司行为处理字段为准；回测口径详见结果。" type="warning" :closable="false" show-icon />
         <BacktestTaskList
           class="backtest-task-list"
-          :tasks="backtestTasks"
-          :active-backtest-id="activeBacktestId"
+          :task="currentBacktest"
           :loading="loadingBacktests"
           :refreshing="refreshingBacktests"
           :creating="creatingBacktest"
@@ -99,7 +98,7 @@ import { ElMessage } from 'element-plus'
 import { quantResearchApi, type BacktestRunDetail, type FactorSnapshotResult, type ResearchRunDetail } from '@/api/quantResearch'
 import BacktestResultDrawer from './components/BacktestResultDrawer.vue'
 import BacktestTaskList from './components/BacktestTaskList.vue'
-import { getBacktestAutoOpenState, getBacktestRecoveryState } from '@/utils/quantResearchBacktest'
+import { getBacktestAutoOpenState, getBacktestRecoveryState, getCurrentBacktestTask } from '@/utils/quantResearchBacktest'
 import { getResearchRunCounters, getResearchRunProgressPercent } from '@/utils/quantResearchProgress'
 import { createBacktestPollingScheduler, type BacktestPollingScheduler } from '@/utils/backtestPolling'
 import { formatDataUnavailableSignalDate } from '@/utils/dataGapDisplay'
@@ -116,6 +115,7 @@ const creatingBacktest = ref(false)
 const loadingBacktests = ref(false)
 const refreshingBacktests = ref(false)
 const backtestTasks = ref<BacktestRunDetail[]>([])
+const currentBacktest = computed(() => getCurrentBacktestTask(backtestTasks.value))
 const activeBacktestId = ref<string>()
 const resultBacktestId = ref<string>()
 const resultDrawerVisible = ref(false)
@@ -148,10 +148,11 @@ const dataUnavailableSignalDateList = computed(() =>
     .map(formatDataUnavailableSignalDate)
     .join('、') || '暂无可用日期信息'
 )
+const isBacktestActive = (task: BacktestRunDetail | undefined) => task?.status === 'queued' || task?.status === 'running'
 const backtestCreateDisabled = computed(() =>
   creatingBacktest.value ||
   !['succeeded', 'partial_success'].includes(currentRun.value?.status || '') ||
-  backtestTasks.value.some((task) => task.status === 'queued' || task.status === 'running')
+  isBacktestActive(currentBacktest.value)
 )
 const estimatedRemaining = computed(() => {
   const run = currentRun.value
@@ -222,7 +223,7 @@ const loadBacktests = async (mode: 'initial' | 'manual' | 'polling') => {
     applyBacktestRecoveryState()
   } catch (_error) {
     if (!isCurrentRequest()) return
-    ElMessage.error('回测任务列表加载失败，请稍后刷新重试。')
+    ElMessage.error('回测状态加载失败，请稍后刷新重试。')
   } finally {
     if (requestGeneration === backtestRequestGeneration && props.runId === requestRunId) {
       if (mode === 'polling') refreshingBacktests.value = false

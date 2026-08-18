@@ -17,6 +17,16 @@ export interface BacktestAutoOpenState {
   shouldNotifyCompletion: boolean
 }
 
+export const getCurrentBacktestTask = <T extends BacktestRecoveryTask>(
+  tasks: T[]
+): T | undefined => {
+  const activeTask = [...tasks]
+    .filter(({ status }) => status === 'queued' || status === 'running')
+    .sort(newestFirst)[0]
+
+  return activeTask || [...tasks].sort(newestFirst)[0]
+}
+
 export const parseBacktestTime = (value: string | null | undefined): Date | null => {
   if (!value) return null
   const normalized = value.trim()
