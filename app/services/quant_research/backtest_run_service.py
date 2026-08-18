@@ -145,7 +145,11 @@ class BacktestRunService:
         }
 
     def _progress_fields(self) -> dict[str, Any]:
-        return dict(self._progress_state)
+        fields = dict(self._progress_state)
+        current_date = fields.get("progress_current_date")
+        if isinstance(current_date, date):
+            fields["progress_current_date"] = current_date.isoformat()
+        return fields
 
     def _on_backtest_progress(
         self, current_date: date, completed: int, total: int

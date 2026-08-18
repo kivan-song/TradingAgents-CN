@@ -2,7 +2,7 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from bson import ObjectId
+from bson import BSON, ObjectId
 from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 
 from app.services.quant_research.backtest_run_service import (
@@ -289,6 +289,23 @@ class FlakySnapshotsCollection:
             ],
             self,
         )
+
+
+def test_progress_fields将日期转换为Mongo可编码字符串():
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": None,
+        }
+    )
+
+    service._on_backtest_progress(date(2024, 1, 2), 1, 2)
+    fields = service._progress_fields()
+
+    assert fields["progress_current_date"] == "2024-01-02"
+    BSON.encode(fields)
 
 
 class SnapshotsCollection:
