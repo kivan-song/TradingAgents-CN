@@ -75,7 +75,9 @@ class BacktestService:
         for completed_sessions, session in enumerate(sessions, start=1):
             daily_prices = prices_by_date.get(session, {})
             for code in positions:
-                qfq_close = self._required_qfq_close(daily_prices, code)
+                qfq_close = self._qfq_close_with_carry_forward(
+                    daily_prices, code, last_qfq_closes
+                )
                 previous_qfq_close = last_qfq_closes.get(code)
                 if previous_qfq_close is None:
                     raise ValueError(f"missing_or_invalid_qfq_close:{code}")
@@ -249,7 +251,9 @@ class BacktestService:
         for completed_sessions, session in enumerate(sessions, start=1):
             daily_prices = prices_by_date.get(session, {})
             for code in positions:
-                qfq_close = self._required_qfq_close(daily_prices, code)
+                qfq_close = self._qfq_close_with_carry_forward(
+                    daily_prices, code, last_qfq_closes
+                )
                 previous_qfq_close = last_qfq_closes.get(code)
                 if previous_qfq_close is None:
                     raise ValueError(f"missing_or_invalid_qfq_close:{code}")
@@ -740,6 +744,19 @@ class BacktestService:
         if not isfinite(qfq_close) or qfq_close <= 0:
             raise ValueError(f"missing_or_invalid_qfq_close:{code}")
         return qfq_close
+
+    @classmethod
+    def _qfq_close_with_carry_forward(
+        cls,
+        daily_prices: dict[str, dict],
+        code: str,
+        last_qfq_closes: dict[str, float],
+    ) -> float:
+        if code not in daily_prices:
+            carried_close = last_qfq_closes.get(code)
+            if carried_close is not None and isfinite(carried_close) and carried_close > 0:
+                return carried_close
+        return cls._required_qfq_close(daily_prices, code)
 
     @classmethod
     def _close_price_with_carry_forward(

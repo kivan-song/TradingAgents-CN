@@ -538,6 +538,35 @@ def test_backtest_values_cross_day_holdings_by_qfq_close_ratio_after_ex_rights()
     assert result["metrics"]["transaction_cost"] == 0.0
 
 
+@pytest.mark.parametrize("risk_enabled", [False, True])
+def test_backtest_carries_forward_qfq_close_when_holding_has_no_daily_quote(risk_enabled):
+    result = BacktestService().run(
+        trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        rebalance_targets={date(2024, 1, 2): ["600012"]},
+        prices_by_date={
+            date(2024, 1, 3): {
+                "600012": {
+                    "raw_open": 10.0,
+                    "raw_close": 10.0,
+                    "qfq_close": 10.0,
+                }
+            },
+            date(2024, 1, 4): {},
+        },
+        initial_cash=10_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        benchmark_by_date={
+            date(2024, 1, 2): {"close": 100.0},
+            date(2024, 1, 3): {"close": 100.0},
+            date(2024, 1, 4): {"close": 100.0},
+        },
+        risk_config={"enabled": risk_enabled},
+    )
+
+    assert result["equity_curve"][-1]["equity"] == 10_000.0
+    assert result["positions"].get("600012", 0) > 0
+
+
 def test_backtest_partial_sell_preserves_remaining_measurement_after_ex_rights():
     result = BacktestService().run(
         trading_days=[date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
