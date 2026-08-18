@@ -1,7 +1,7 @@
 from datetime import date
 from math import isfinite
 from sys import float_info
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from app.models.quant_research import RebalanceFrequency
 from app.services.quant_research.backtest_metrics import build_backtest_metrics
@@ -23,8 +23,11 @@ class BacktestService:
         corporate_action_mode: str = "qfq_total_return_chain_v1",
         benchmark_by_date: dict[date, dict] | None = None,
         risk_config: object | None = None,
+        progress_callback: Callable[[date, int, int], None] | None = None,
     ) -> dict:
         """以原始开盘价成交、原始收盘价估值的确定性回测闭环。"""
+        if progress_callback is None:
+            progress_callback = getattr(self, "progress_callback", None)
         initial_cash = self._validated_initial_cash(initial_cash)
         if self._risk_enabled(risk_config):
             if corporate_action_mode != "qfq_total_return_chain_v1":
@@ -37,6 +40,7 @@ class BacktestService:
                 cost_rules,
                 benchmark_by_date,
                 risk_config,
+                progress_callback,
             )
         if corporate_action_mode == "unadjusted_raw_price":
             return self._run_raw(
@@ -45,6 +49,7 @@ class BacktestService:
                 prices_by_date,
                 initial_cash,
                 cost_rules,
+                progress_callback,
             )
         if corporate_action_mode != "qfq_total_return_chain_v1":
             raise ValueError(f"unsupported_corporate_action_mode:{corporate_action_mode}")
@@ -66,7 +71,8 @@ class BacktestService:
         corporate_action_adjustment = 0.0
         corporate_action_adjustments: list[dict] = []
 
-        for session in sessions:
+        total_sessions = len(sessions)
+        for completed_sessions, session in enumerate(sessions, start=1):
             daily_prices = prices_by_date.get(session, {})
             for code in positions:
                 qfq_close = self._required_qfq_close(daily_prices, code)
@@ -172,6 +178,10 @@ class BacktestService:
                     }
                 )
 
+            self._report_progress(
+                progress_callback, session, completed_sessions, total_sessions
+            )
+
         if pending_targets is not None:
             final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
             required_codes = set(positions) | self._target_codes(pending_targets)
@@ -205,6 +215,7 @@ class BacktestService:
         cost_rules: dict[str, float],
         benchmark_by_date: dict[date, dict] | None,
         risk_config: object | None,
+        progress_callback: Callable[[date, int, int], None] | None = None,
     ) -> dict:
         """按收盘信号、次日原始开盘价执行的前复权风险控制账本。"""
         sessions = sorted(set(trading_days))
@@ -234,7 +245,8 @@ class BacktestService:
         previous_equity = float(initial_cash)
         guard = DrawdownGuard()
 
-        for session in sessions:
+        total_sessions = len(sessions)
+        for completed_sessions, session in enumerate(sessions, start=1):
             daily_prices = prices_by_date.get(session, {})
             for code in positions:
                 qfq_close = self._required_qfq_close(daily_prices, code)
@@ -429,6 +441,9 @@ class BacktestService:
                 }
             )
             previous_equity = equity
+            self._report_progress(
+                progress_callback, session, completed_sessions, total_sessions
+            )
 
         if selection_due:
             final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
@@ -575,6 +590,7 @@ class BacktestService:
         prices_by_date: dict[date, dict[str, dict]],
         initial_cash: float,
         cost_rules: dict[str, float],
+        progress_callback: Callable[[date, int, int], None] | None = None,
     ) -> dict:
         """兼容存量原始价格定义，绝不依赖前复权账本。"""
         sessions = sorted(set(trading_days))
@@ -591,7 +607,8 @@ class BacktestService:
         equity_curve: list[dict] = []
         last_raw_closes: dict[str, float] = {}
 
-        for session in sessions:
+        total_sessions = len(sessions)
+        for completed_sessions, session in enumerate(sessions, start=1):
             daily_prices = prices_by_date.get(session, {})
             for code, daily_price in daily_prices.items():
                 raw_close_value = daily_price.get("raw_close")
@@ -655,6 +672,10 @@ class BacktestService:
                     {"trade_date": session, "equity": round(cash + close_value, 2)}
                 )
 
+            self._report_progress(
+                progress_callback, session, completed_sessions, total_sessions
+            )
+
         if pending_targets is not None:
             final_prices = prices_by_date.get(sessions[-1], {}) if sessions else {}
             required_codes = set(positions) | self._target_codes(pending_targets)
@@ -677,6 +698,16 @@ class BacktestService:
             "equity_curve": equity_curve,
             "metrics": build_backtest_metrics(initial_cash, equity_curve, fills),
         }
+
+    @staticmethod
+    def _report_progress(
+        progress_callback: Callable[[date, int, int], None] | None,
+        current_date: date,
+        completed: int,
+        total: int,
+    ) -> None:
+        if progress_callback is not None:
+            progress_callback(current_date, completed, total)
 
     @staticmethod
     def _required_raw_price(

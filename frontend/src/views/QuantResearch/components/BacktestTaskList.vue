@@ -19,6 +19,13 @@
           </div>
           <p class="backtest-task__stage">{{ stageLabel(task.stage) }}</p>
           <el-progress v-if="isActive(task)" :percentage="safeProgress(task.progress_percent)" :stroke-width="10" />
+          <p v-if="task.progress_message" class="backtest-task__progress-message">
+            {{ task.progress_message }}
+          </p>
+          <p v-if="hasDetailedProgress(task)" class="backtest-task__progress-detail">
+            已完成 {{ task.progress_completed }} / {{ task.progress_total }} 个交易日
+            <template v-if="task.progress_current_date"> · 当前 {{ task.progress_current_date }}</template>
+          </p>
           <p class="backtest-task__meta">
             创建于 {{ formatTime(task.created_at) }}
             <template v-if="task.finished_at"> · 完成于 {{ formatTime(task.finished_at) }}</template>
@@ -86,12 +93,19 @@ const emit = defineEmits<{
 
 const isActive = (task: BacktestRunDetail) => task.status === 'queued' || task.status === 'running'
 const safeProgress = (value: number) => Math.max(0, Math.min(100, Math.round(value || 0)))
+const hasDetailedProgress = (task: BacktestRunDetail) => (
+  typeof task.progress_completed === 'number' && typeof task.progress_total === 'number'
+)
 const formatTime = formatBacktestTime
 const formatElapsed = formatBacktestElapsed
 const stageLabel = (stage: string) => ({
   queued: '等待执行',
+  loading_definition: '加载研究定义',
+  loading_targets: '加载信号与持仓目标',
   loading_market_data: '加载市场数据',
+  loading_benchmark: '加载风险控制基准',
   computing_backtest: '计算回测结果',
+  persisting_result: '保存回测结果',
   completed: '回测完成',
   failed: '回测失败'
 } as Record<string, string>)[stage] || stage || '等待执行'
@@ -108,13 +122,15 @@ const tagType = (status: BacktestRunStatus): 'success' | 'warning' | 'info' | 'd
 .backtest-task-list__header, .backtest-task__title, .backtest-task__actions { display: flex; align-items: center; gap: 8px; }
 .backtest-task-list__header { justify-content: space-between; flex-wrap: wrap; }
 .backtest-task-list__header h3, .backtest-task-list__header p, .backtest-task__stage, .backtest-task__meta { margin: 0; }
-.backtest-task-list__header p, .backtest-task__meta { color: var(--el-text-color-secondary); font-size: 13px; }
+.backtest-task-list__header p, .backtest-task__meta, .backtest-task__progress-detail { color: var(--el-text-color-secondary); font-size: 13px; }
 .backtest-task-list__refreshing { color: var(--el-text-color-secondary); font-size: 13px; font-weight: 400; }
 .backtest-task-list__items { display: grid; gap: 12px; min-height: 64px; }
 .backtest-task { display: flex; justify-content: space-between; gap: 16px; padding: 14px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
 .backtest-task--running { border-color: var(--el-color-primary-light-5); }
 .backtest-task__main { display: grid; gap: 8px; flex: 1; min-width: 0; }
 .backtest-task__stage { font-weight: 600; }
+.backtest-task__progress-message { margin: 0; color: var(--el-text-color-primary); font-size: 13px; }
+.backtest-task__progress-detail { margin: 0; }
 .backtest-task__active { color: var(--el-color-primary); font-size: 13px; }
 .backtest-task__hint { margin-top: 2px; }
 .backtest-task__actions { align-self: flex-start; }

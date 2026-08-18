@@ -153,6 +153,10 @@ export interface BacktestRunDetail {
   status: BacktestRunStatus
   stage: string
   progress_percent: number
+  progress_current_date?: string | null
+  progress_completed?: number | null
+  progress_total?: number | null
+  progress_message?: string | null
   created_at: string
   started_at: string | null
   finished_at: string | null

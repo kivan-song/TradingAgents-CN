@@ -8,6 +8,11 @@ services:
       MONGODB_DATABASE_SCOPE: explicit
       ALLOW_SHARED_DB_IN_DEBUG: "true"
       MONGO_SERVER_SELECTION_TIMEOUT_MS: "30000"
+      MONGODB_HOST: "172.19.0.3"
+      MONGODB_URL: "mongodb://admin:tradingagents123@172.19.0.3:27017/tradingagentscn?authSource=admin"
+      MONGODB_CONNECTION_STRING: "mongodb://admin:tradingagents123@172.19.0.3:27017/tradingagentscn?authSource=admin"
+      REDIS_HOST: "172.19.0.2"
+      REDIS_URL: "redis://:tradingagents123@172.19.0.2:6379/0"
 
   frontend:
     image: kivan-song/tradingagents-frontend:feature-local
@@ -25,13 +30,20 @@ services:
 
   mongodb:
     container_name: tradingagents-feature-mongodb
+    command: ["mongod", "--wiredTigerCacheSizeGB", "1"]
     ports: !override
       - "27018:27017"
+    networks:
+      tradingagents-network:
+        ipv4_address: 172.19.0.3
 
   redis:
     container_name: tradingagents-feature-redis
     ports: !override
       - "6380:6379"
+    networks:
+      tradingagents-network:
+        ipv4_address: 172.19.0.2
 
 volumes:
   tradingagents_mongodb_data: !override
@@ -40,3 +52,11 @@ volumes:
   tradingagents_redis_data: !override
     name: tradingagents_feature_redis_data
     external: true
+
+networks:
+  tradingagents-network:
+    name: tradingagents-feature_tradingagents-network
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.19.0.0/16

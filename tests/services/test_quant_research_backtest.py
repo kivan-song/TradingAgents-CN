@@ -21,6 +21,38 @@ def _benchmark_history_until(end_day: date, final_close: float) -> dict[date, di
     return history
 
 
+def test_backtest_按交易日回调真实计算进度():
+    sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    prices = {
+        session: {
+            "000001": {
+                "raw_open": 10.0,
+                "raw_close": 10.0,
+                "qfq_close": 10.0,
+            }
+        }
+        for session in sessions
+    }
+    progress = []
+
+    BacktestService().run(
+        trading_days=sessions,
+        rebalance_targets={date(2024, 1, 1): {"000001": 1.0}},
+        prices_by_date=prices,
+        initial_cash=100_000.0,
+        cost_rules={"rate": 0.0, "min": 0.0, "stamp_duty_rate": 0.0},
+        progress_callback=lambda current_date, completed, total: progress.append(
+            (current_date, completed, total)
+        ),
+    )
+
+    assert progress == [
+        (date(2024, 1, 2), 1, 3),
+        (date(2024, 1, 3), 2, 3),
+        (date(2024, 1, 4), 3, 3),
+    ]
+
+
 def test_daily_risk_signal_reduces_position_at_next_open_without_stock_rotation():
     service = BacktestService()
     sessions = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]

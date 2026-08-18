@@ -143,6 +143,10 @@ class BacktestRunDetail(BaseModel):
     status: BacktestRunStatus = BacktestRunStatus.QUEUED
     stage: str = "queued"
     progress_percent: int = Field(default=0, ge=0, le=100)
+    progress_current_date: date | None = None
+    progress_completed: int | None = Field(default=None, ge=0)
+    progress_total: int | None = Field(default=None, ge=0)
+    progress_message: str | None = None
     created_at: datetime | None = None
     started_at: datetime | None = None
     heartbeat_at: datetime | None = None

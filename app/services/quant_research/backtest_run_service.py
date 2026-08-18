@@ -110,6 +110,7 @@ class BacktestRunService:
             if heartbeat_interval_seconds is None
             else heartbeat_interval_seconds
         )
+        self._progress_state: dict[str, Any] = {}
 
     async def _retry_mongo(self, operation, operation_name: str):
         return await async_retry(
@@ -122,6 +123,41 @@ class BacktestRunService:
             max_attempts=self.mongo_retry_attempts,
             initial_delay_seconds=self.mongo_retry_backoff_seconds,
             operation_name=operation_name,
+        )
+
+    def _set_progress_state(
+        self,
+        *,
+        stage: str,
+        progress_percent: int,
+        message: str,
+        current_date: date | None = None,
+        completed: int | None = None,
+        total: int | None = None,
+    ) -> None:
+        self._progress_state = {
+            "stage": stage,
+            "progress_percent": max(0, min(100, int(progress_percent))),
+            "progress_message": message,
+            "progress_current_date": current_date,
+            "progress_completed": completed,
+            "progress_total": total,
+        }
+
+    def _progress_fields(self) -> dict[str, Any]:
+        return dict(self._progress_state)
+
+    def _on_backtest_progress(
+        self, current_date: date, completed: int, total: int
+    ) -> None:
+        percent = 30 if total <= 0 else 30 + round(65 * completed / total)
+        self._set_progress_state(
+            stage="computing_backtest",
+            progress_percent=percent,
+            message=f"正在计算交易日 {current_date.isoformat()}（{completed}/{total}）",
+            current_date=current_date,
+            completed=completed,
+            total=total,
         )
 
     async def _update_backtest(self, backtest_id: str, fields: dict[str, Any]) -> None:
@@ -143,7 +179,12 @@ class BacktestRunService:
                             "status": "running",
                             "finished_at": None,
                         },
-                        {"$set": {"heartbeat_at": datetime.now(timezone.utc)}},
+                        {
+                            "$set": {
+                                "heartbeat_at": datetime.now(timezone.utc),
+                                **self._progress_fields(),
+                            }
+                        },
                     ),
                     "更新回测心跳",
                 )
@@ -212,7 +253,6 @@ class BacktestRunService:
                 continue
 
     async def create_task(self, research_run_id: str) -> dict:
-        await self.recover_stale_backtests()
         research_run = await self._retry_mongo(
             lambda: self.runs.find_one(
                 {"run_id": research_run_id}, {"_id": 0}
@@ -275,8 +315,6 @@ class BacktestRunService:
         return document
 
     async def list_for_research_run(self, research_run_id: str) -> list[dict]:
-        await self.recover_stale_backtests()
-
         async def load_documents():
             return await self.backtests.find(
                 {"research_run_id": research_run_id}, {"_id": 0}
@@ -305,6 +343,7 @@ class BacktestRunService:
             )
             if not lock_value:
                 raise BacktestAlreadyRunningError(research_run_id)
+            self._progress_state = {}
             await self._update_backtest(
                 backtest_id,
                 {
@@ -319,18 +358,19 @@ class BacktestRunService:
                 self._heartbeat(backtest_id),
                 name=f"backtest-heartbeat:{backtest_id}",
             )
+            self._set_progress_state(
+                stage="loading_targets",
+                progress_percent=10,
+                message="正在加载研究定义与持仓目标",
+            )
             await self._update_backtest(
                 backtest_id,
                 {
                     "status": "running",
-                    "stage": "computing_backtest",
-                    "progress_percent": 60,
+                    **self._progress_fields(),
                 },
             )
-            result = await self._retry_mongo(
-                lambda: self._run_unlocked(research_run_id),
-                "计算回测结果",
-            )
+            result = await self._run_unlocked(research_run_id)
             result_fields = (
                 "metrics",
                 "equity_curve",
@@ -352,14 +392,36 @@ class BacktestRunService:
                 "data_coverage",
                 "warmup_days",
             )
+            self._set_progress_state(
+                stage="persisting_result",
+                progress_percent=98,
+                message="正在保存回测结果",
+                current_date=self._progress_state.get("progress_current_date"),
+                completed=self._progress_state.get("progress_completed"),
+                total=self._progress_state.get("progress_total"),
+            )
+            await self._update_backtest(
+                backtest_id,
+                {
+                    "status": "running",
+                    **self._progress_fields(),
+                },
+            )
+            self._set_progress_state(
+                stage="completed",
+                progress_percent=100,
+                message="回测完成",
+                current_date=self._progress_state.get("progress_current_date"),
+                completed=self._progress_state.get("progress_completed"),
+                total=self._progress_state.get("progress_total"),
+            )
             await self._update_backtest(
                 backtest_id,
                 {
                     "status": "succeeded",
-                    "stage": "completed",
-                    "progress_percent": 100,
                     "finished_at": datetime.now(timezone.utc),
                     "error_summary": None,
+                    **self._progress_fields(),
                     **{
                         field: result[field]
                         for field in result_fields
@@ -374,13 +436,21 @@ class BacktestRunService:
                 type(error).__name__,
             )
             try:
+                self._set_progress_state(
+                    stage="failed",
+                    progress_percent=self._progress_state.get("progress_percent", 0),
+                    message="回测失败",
+                    current_date=self._progress_state.get("progress_current_date"),
+                    completed=self._progress_state.get("progress_completed"),
+                    total=self._progress_state.get("progress_total"),
+                )
                 await self._update_backtest(
                     backtest_id,
                     {
                         "status": "failed",
-                        "stage": "failed",
                         "finished_at": datetime.now(timezone.utc),
                         "error_summary": f"{type(error).__name__}: {error}",
+                        **self._progress_fields(),
                     },
                 )
             except Exception as update_error:
@@ -412,10 +482,7 @@ class BacktestRunService:
             raise BacktestAlreadyRunningError(research_run_id)
 
         try:
-            return await self._retry_mongo(
-                lambda: self._run_unlocked(research_run_id),
-                "计算回测结果",
-            )
+            return await self._run_unlocked(research_run_id)
         finally:
             try:
                 await redis_service.release_lock(lock_key, lock_value)
@@ -423,7 +490,15 @@ class BacktestRunService:
                 logger.exception("回测分布式锁释放失败: %s", lock_key)
 
     async def _run_unlocked(self, research_run_id: str) -> dict:
-        research_run = await self.runs.find_one({"run_id": research_run_id}, {"_id": 0})
+        self._set_progress_state(
+            stage="loading_definition",
+            progress_percent=5,
+            message="正在加载研究定义",
+        )
+        research_run = await self._retry_mongo(
+            lambda: self.runs.find_one({"run_id": research_run_id}, {"_id": 0}),
+            "查询研究运行",
+        )
         if research_run is None:
             raise KeyError("research_run_not_found")
         if not research_run.get("experiment_id"):
@@ -444,6 +519,11 @@ class BacktestRunService:
             raise ValueError("experiment_definition_missing")
         portfolio_rules = None
         target_portfolios = None
+        self._set_progress_state(
+            stage="loading_targets",
+            progress_percent=10,
+            message="正在加载信号快照与持仓目标",
+        )
         if definition.get("strategy_id") == "a_share_defensive_multifactor_v3":
             (
                 target_portfolios,
@@ -471,6 +551,11 @@ class BacktestRunService:
             "execution_rules_version", "raw_open_close_v1"
         )
         corporate_action_mode = definition["corporate_action_mode"]
+        self._set_progress_state(
+            stage="loading_market_data",
+            progress_percent=20,
+            message="正在加载历史行情",
+        )
         trading_days, prices_by_date, data_version = await self._load_market_data(
             definition["start_date"],
             self._as_date(definition["end_date"]) + timedelta(days=31),
@@ -486,7 +571,15 @@ class BacktestRunService:
         benchmark_by_date = None
         benchmark_version = None
         if risk_enabled:
-            benchmark_records = await self._load_verified_benchmark(trading_days)
+            self._set_progress_state(
+                stage="loading_benchmark",
+                progress_percent=25,
+                message="正在加载风险控制基准",
+            )
+            benchmark_records = await self._retry_mongo(
+                lambda: self._load_verified_benchmark(trading_days),
+                "加载风险控制基准",
+            )
             benchmark_by_date = {
                 self._as_date(record["trade_date"]): {"close": record["close"]}
                 for record in benchmark_records
@@ -500,15 +593,22 @@ class BacktestRunService:
             self.cost_rules,
             corporate_action_mode,
         )
+        backtest_service = BacktestService()
+        backtest_service.progress_callback = self._on_backtest_progress
+        self._set_progress_state(
+            stage="computing_backtest",
+            progress_percent=30,
+            message="正在计算交易日",
+        )
         if risk_enabled:
             result = await asyncio.to_thread(
-                BacktestService().run,
+                backtest_service.run,
                 *run_arguments,
                 benchmark_by_date=benchmark_by_date,
                 risk_config=risk_config,
             )
         else:
-            result = await asyncio.to_thread(BacktestService().run, *run_arguments)
+            result = await asyncio.to_thread(backtest_service.run, *run_arguments)
         result = self._serialize_dates(result)
         result_definition = dict(definition)
         if benchmark_version is not None:
@@ -636,9 +736,19 @@ class BacktestRunService:
         targets: dict[date, list[str]] = {}
         for plan in plans:
             signal_date = self._as_date(plan["signal_date"])
-            rows = await self.snapshots.find(
-                {"experiment_id": experiment_id, "signal_trade_date": signal_date.isoformat()}, {"_id": 0, "symbol": 1, "rank": 1}
-            ).sort("rank", 1).to_list(top_n)
+            async def load_rows():
+                return await self.snapshots.find(
+                    {
+                        "experiment_id": experiment_id,
+                        "signal_trade_date": signal_date.isoformat(),
+                    },
+                    {"_id": 0, "symbol": 1, "rank": 1},
+                ).sort("rank", 1).to_list(top_n)
+
+            rows = await self._retry_mongo(
+                load_rows,
+                f"加载信号日快照:{signal_date.isoformat()}",
+            )
             targets[signal_date] = [str(row["symbol"]).split(".")[0].zfill(6) for row in rows]
         return targets
 
@@ -663,20 +773,26 @@ class BacktestRunService:
         current_codes: set[str] = set()
         previous_target: dict[str, float] | None = None
         for signal_date in self._ordered_signal_dates(plans):
-            rows = await self.snapshots.find(
-                {
-                    "experiment_id": experiment_id,
-                    "signal_trade_date": signal_date.isoformat(),
-                },
-                {
-                    "_id": 0,
-                    "symbol": 1,
-                    "code": 1,
-                    "rank": 1,
-                    "industry": 1,
-                    "factor_scores": 1,
-                },
-            ).sort("rank", 1).to_list(None)
+            async def load_rows():
+                return await self.snapshots.find(
+                    {
+                        "experiment_id": experiment_id,
+                        "signal_trade_date": signal_date.isoformat(),
+                    },
+                    {
+                        "_id": 0,
+                        "symbol": 1,
+                        "code": 1,
+                        "rank": 1,
+                        "industry": 1,
+                        "factor_scores": 1,
+                    },
+                ).sort("rank", 1).to_list(None)
+
+            rows = await self._retry_mongo(
+                load_rows,
+                f"加载防御快照:{signal_date.isoformat()}",
+            )
             if not rows:
                 diagnostic = unavailable_by_date.get(signal_date.isoformat(), {})
                 data_gaps.append(
@@ -775,6 +891,16 @@ class BacktestRunService:
         }
 
     async def _load_market_data(
+        self, start_date: Any, end_date: Any, require_qfq_close: bool = False
+    ) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
+        return await self._retry_mongo(
+            lambda: self._load_market_data_once(
+                start_date, end_date, require_qfq_close=require_qfq_close
+            ),
+            "加载行情数据",
+        )
+
+    async def _load_market_data_once(
         self, start_date: Any, end_date: Any, require_qfq_close: bool = False
     ) -> tuple[list[date], dict[date, dict[str, dict]], dict]:
         cursor = self.quotes.find(

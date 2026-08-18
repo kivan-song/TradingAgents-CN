@@ -202,7 +202,7 @@ class ExecutableBacktestsCollection:
         return dict(self.task)
 
     async def update_one(self, query, update, upsert=False):
-        is_heartbeat = set(update["$set"]) == {"heartbeat_at"}
+        is_heartbeat = "heartbeat_at" in update["$set"]
         if is_heartbeat:
             assert query == {
                 "backtest_id": self.task["backtest_id"],
@@ -228,7 +228,7 @@ class HeartbeatFailingBacktestsCollection(ExecutableBacktestsCollection):
         self.heartbeat_exhausted = asyncio.Event()
 
     async def update_one(self, query, update, upsert=False):
-        if set(update["$set"]) == {"heartbeat_at"}:
+        if "heartbeat_at" in update["$set"]:
             self.heartbeat_attempts += 1
             if self.heartbeat_attempts == 4:
                 self.heartbeat_exhausted.set()
@@ -259,6 +259,36 @@ class SnapshotCursor:
     async def to_list(self, limit):
         rows = sorted(self.rows, key=lambda row: row["rank"])
         return rows if limit is None else rows[:limit]
+
+
+class FlakySnapshotCursor(SnapshotCursor):
+    def __init__(self, rows, owner):
+        super().__init__(rows)
+        self.owner = owner
+
+    async def to_list(self, limit):
+        self.owner.attempts += 1
+        if self.owner.failures:
+            raise self.owner.failures.pop(0)
+        return await super().to_list(limit)
+
+
+class FlakySnapshotsCollection:
+    def __init__(self, rows, failures=None):
+        self.rows = rows
+        self.failures = list(failures or [])
+        self.attempts = 0
+
+    def find(self, query, _projection):
+        return FlakySnapshotCursor(
+            [
+                row
+                for row in self.rows
+                if row["experiment_id"] == query["experiment_id"]
+                and row["signal_trade_date"] == query["signal_trade_date"]
+            ],
+            self,
+        )
 
 
 class SnapshotsCollection:
@@ -1421,8 +1451,8 @@ def test_create_task先回收并重试研究查询和任务插入():
     assert task["status"] == "queued"
     assert runs.find_attempts == 2
     assert backtests.insert_attempts == 2
-    assert events[0] == "recover"
-    assert events.index("recover") < events.index("run_find") < events.index("insert")
+    assert events[0] == "run_find"
+    assert events.index("run_find") < events.index("insert")
 
 
 def test_list_for_research_run_returns_newest_task_first():
@@ -1447,6 +1477,72 @@ def test_list_for_research_run_returns_newest_task_first():
     assert backtests.cursor.sort_args == ("created_at", -1)
 
 
+def test_list_for_research_run不在轮询请求中执行僵尸回收():
+    backtests = BacktestsCollection(
+        [{"backtest_id": "backtest-1", "research_run_id": "run-1"}]
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": None,
+            "quant_research_backtests": backtests,
+        }
+    )
+
+    async def unexpected_recovery(*_args, **_kwargs):
+        raise AssertionError("列表轮询不应等待僵尸任务回收")
+
+    service.recover_stale_backtests = unexpected_recovery
+
+    tasks = asyncio.run(service.list_for_research_run("run-1"))
+
+    assert [task["backtest_id"] for task in tasks] == ["backtest-1"]
+
+
+def test_load_targets按单个信号日重试Mongo读取():
+    snapshots = FlakySnapshotsCollection(
+        [
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-01",
+                "symbol": "000001.SZ",
+                "rank": 1,
+            },
+            {
+                "experiment_id": "experiment-1",
+                "signal_trade_date": "2024-01-08",
+                "symbol": "000002.SZ",
+                "rank": 1,
+            },
+        ],
+        failures=[AutoReconnect("temporary snapshot failure")],
+    )
+    service = BacktestRunService(
+        {
+            "stock_daily_quotes": None,
+            "quant_research_runs": None,
+            "quant_research_factor_snapshots": snapshots,
+            "quant_research_backtests": None,
+        },
+        mongo_retry_backoff_seconds=0,
+    )
+
+    targets = asyncio.run(
+        service._load_targets(
+            "experiment-1",
+            [{"signal_date": "2024-01-01"}, {"signal_date": "2024-01-08"}],
+            1,
+        )
+    )
+
+    assert targets == {
+        date(2024, 1, 1): ["000001"],
+        date(2024, 1, 8): ["000002"],
+    }
+    assert snapshots.attempts == 3
+
+
 def test_list_for_research_run先回收并重试查询():
     """列表入口未先回收或游标读取未重试时，此测试必须失败。"""
     events = []
@@ -1469,7 +1565,7 @@ def test_list_for_research_run先回收并重试查询():
 
     assert [task["backtest_id"] for task in tasks] == ["backtest-1"]
     assert backtests.list_attempts == 2
-    assert events[0] == "recover"
+    assert events[0] == "list_find"
 
 
 def test_get在连接失败后重试并返回任务():
@@ -1658,8 +1754,8 @@ def test_execute在状态回写第一次连接失败后重试并最终失败(mon
     assert "ValueError" in backtests.task["error_summary"]
 
 
-def test_execute在无副作用计算遇到AutoReconnect后重试并成功(monkeypatch):
-    """无副作用计算缺少瞬断重试时，此测试必须看到失败状态。"""
+def test_execute不会重试整段回测而是保留失败状态(monkeypatch):
+    """整段回测不再从头重跑，Mongo重试由各个读取操作负责。"""
     monkeypatch.setattr(
         backtest_run_module,
         "settings",
@@ -1700,9 +1796,9 @@ def test_execute在无副作用计算遇到AutoReconnect后重试并成功(monke
 
     asyncio.run(service.execute("backtest-1"))
 
-    assert run_calls == 2
-    assert backtests.task["status"] == "succeeded"
-    assert backtests.task["metrics"] == {"fill_count": 0}
+    assert run_calls == 1
+    assert backtests.task["status"] == "failed"
+    assert "AutoReconnect" in backtests.task["error_summary"]
 
 
 def test_execute启动心跳并在释放锁前取消等待():
@@ -2089,8 +2185,8 @@ def test_backtest_run_releases_lock_when_execution_fails():
     ]
 
 
-def test_backtest_run在无副作用计算连接失败后重试(monkeypatch):
-    """直接 run 路径绕过无副作用计算重试时，此测试必须失败。"""
+def test_backtest_run不会重试整段计算(monkeypatch):
+    """直接 run 路径也不从头重跑，避免长任务重复计算。"""
     redis_service = LockingRedisService("lock-token")
     service = BacktestRunService(
         {
@@ -2113,10 +2209,10 @@ def test_backtest_run在无副作用计算连接失败后重试(monkeypatch):
 
     monkeypatch.setattr(service, "_run_unlocked", eventually_completed)
 
-    result = asyncio.run(service.run("run-1"))
+    with pytest.raises(AutoReconnect):
+        asyncio.run(service.run("run-1"))
 
-    assert result["metrics"]["fill_count"] == 0
-    assert run_attempts == 2
+    assert run_attempts == 1
     assert redis_service.release_calls == [
         ("quant-research:backtest-lock:run-1", "lock-token")
     ]
